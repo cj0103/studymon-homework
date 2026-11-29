@@ -112,10 +112,18 @@ def _settle(sid: int, rec: dict, penalty: int, adjusted: list | None, penalty_re
     prev = _streak_days(sid, _d(rec["task_date"]) - dt.timedelta(days=1))
     streak7 = prev + 1 >= streak_days
     parts = exp.calc(base, bool(rec["quick_win"]), streak7)
+    # v25 徽章经验加成：基数与连击奖同乘徽章倍率（cap 在 cap_split 内同倍率放大）
+    from .. import items as itemsmod
+    bmult = itemsmod.badge_exp_mult(sid)
+    if bmult != 1.0:
+        parts["base"] = int(parts["base"] * bmult)
+        parts["quick"] = int(parts["quick"] * bmult)
+        parts["streak_bonus"] = int(parts["streak_bonus"] * bmult)
+        parts["pre_cap"] = parts["base"] + parts["quick"] + parts["streak_bonus"]
     pre_cap = max(0, parts["pre_cap"] - penalty)
     carry_row = db.q("SELECT carry_pending FROM student_carry WHERE student_id=%s", (sid,))
     carry_in = carry_row[0]["carry_pending"] if carry_row else 0
-    grant_today, carry_to = exp.cap_split(pre_cap, carry_in)
+    grant_today, carry_to = exp.cap_split(pre_cap, carry_in, sid)
     carry_pending_after = carry_in - min(carry_in, grant_today) + carry_to
     # 前日顺延部分优先计入今日
     used_carry_in = min(carry_in, grant_today)

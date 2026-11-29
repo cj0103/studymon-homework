@@ -375,15 +375,16 @@ async function battle(){
   // v9 捕捉选区下拉：默认跟随当前进度区；已通关区可回抓图鉴，未解锁置灰🔒
   const curReg=(av.regions||[]).find(r=>r.id===av.region)||{name:"区"+av.region};
   const opts=[`<option value="0"${av.hunt_region?"":" selected"}>跟随进度 · ${esc(curReg.name)}（Lv${curReg.lo}~${curReg.hi}）</option>`]
-    .concat((av.regions||[]).map(r=>r.id!==av.region||av.hunt_region?`<option value="${r.id}"${av.hunt_region===r.id?" selected":""}${r.unlocked?"":" disabled"}>${r.unlocked?"":"🔒"}${esc(r.name)}（Lv${r.lo}~${r.hi}）</option>`:"")).join("");
+    .concat((av.regions||[]).map(r=>r.id!==av.region||av.hunt_region?`<option value="${r.id}"${av.hunt_region===r.id?" selected":""}${r.unlocked?"":" disabled"}>${r.unlocked?"":"🔒"}${esc(r.name)}（Lv${r.lo}~${r.hi}${r.all_done?" ✅全收齐":""}）</option>`:"")).join("");
+  const huntDone=av.hunt_region&&(((av.regions||[]).find(r=>r.id===av.hunt_region)||{}).all_done);
   const huntName=av.hunt_region?((av.regions||[]).find(r=>r.id===av.hunt_region)||{}).name:curReg.name;
   $("#app").innerHTML = `<div class="card">🏅 徽章：${av.badges.join(" ")||"暂无"}｜今日捕获次数 ${av.catch_left}/${av.catch_limit||3}</div>
     ${gym?`<div class="card"><h3>下一场道馆战：${esc(gym.gym_name)}</h3>推荐等级 Lv${gym.recommend_level}｜胜利获得【${esc(gym.badge_name)}】
       <br><button class="btn-p" style="margin-top:8px" onclick="startGym()">挑战！</button></div>`:`<div class="card">🎉 八馆全部通关！</div>`}
     <div class="card"><h3>🌿 野外相遇 · ${esc(huntName||"")}</h3>
       <select id="hunt_sel" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:8px;font-size:14px;background:#fff" onchange="setHunt(this.value)">${opts}</select>
-      <br><small style="color:#888">回到已通关的区域补齐图鉴（每天 ${av.catch_limit||3} 次，没收集过的宝可梦更容易遇到哦）</small>
-      <br><button class="btn-b" style="margin-top:8px" ${av.catch_left<=0?"disabled":""} onclick="startWild()">去草丛</button></div>
+      <br><small style="color:#888">${huntDone?"🌈 本区已全部收齐！再去就能收获糖果🍬":"每只宝可梦只能捕捉一次，集齐图鉴打勾✔（每天 "+(av.catch_limit||3)+" 次）"}</small>
+      <br><button class="btn-b" style="margin-top:8px" ${av.catch_left<=0?"disabled":""} onclick="startWild()">${huntDone?"去收糖果 🍬":"去草丛"}</button></div>
     <div id="arena"></div>`;
 }
 async function setHunt(v){
@@ -394,7 +395,15 @@ async function setHunt(v){
   battle();
 }
 async function startGym(){ BS = await api("/child/battle/gym",{method:"POST"}); renderArena(); }
-async function startWild(){ BS = await api("/child/battle/wild",{method:"POST"}); renderArena(); }
+async function startWild(candyConfirm){
+  const r = await api("/child/battle/wild",{method:"POST",body:candyConfirm?{candy_confirm:1}:{}});
+  if(r && r.result==="need_candy_confirm"){   // v25 糖果田：全区收齐→确认制（此时不扣额度）
+    const ok = confirm("🌈 "+r.msg+"！\n\n点「确定」继续捕捉收糖果，点「取消」返回选别的区域。");
+    if(ok) return startWild(true);
+    battle(); return;
+  }
+  BS = r; renderArena();
+}
 
 /* --- 纯展示辅助 --- */
 // 招式对某对手的效果箭头：▲红单 / ▲▲红双 / ▼绿单 / ▼▼绿双 / ⊘灰大叉（不禁用按钮）
@@ -563,8 +572,9 @@ function afterAct(r){
     return;
   }
   if(r.result==="catch"){
+    const gotCandy = r.candy ? ` 还收获了糖果 🍬${r.candy_cn||""}！` : "";
     animateMsgs(r.messages&&r.messages.length?r.messages:[""],()=>{
-      toast("🎊 捕获成功！"); BS=null; battle(); PLAYING=false;
+      toast("🎊 捕获成功！"+gotCandy); BS=null; battle(); PLAYING=false;
     });
     return;
   }
@@ -576,8 +586,59 @@ function afterAct(r){
   animateMsgs(r.messages,finish);
 }
 
+/* ---------- 🎒 道具页（v25：徽章 + 糖果） ---------- */
+const CANDY_ICON = { lv:"🍬", atk:"🗡️", def:"🛡️", spd:"👟", hp:"❤️" };
+async function bag(){
+  const d = await api("/child/items");
+  const badges = `<div class="card"><h3>🏅 道馆徽章</h3>
+    <div style="display:flex;flex-wrap:wrap;gap:8px">${d.badges.map(b=>
+      `<span style="font-size:13px;padding:5px 10px;border-radius:14px;background:${b.got?"#fff7e6":"#f5f5f5"};color:${b.got?"#b45309":"#bbb"}">${b.got?"🏅":"⚪"} ${esc(b.badge_name)}</span>`).join("")}</div>
+    ${d.badge_count?`<div style="margin-top:8px;font-size:14px;color:#b45309">✨ 徽章加成：每天经验 <b>+${d.badge_pct_total}%</b>（每枚 +${d.badge_pct_each}%）</div>`:`<div style="margin-top:8px;font-size:13px;color:#999">赢下道馆就能点亮徽章，每枚让每天的经验 +${d.badge_pct_each}%</div>`}</div>`;
+  const candies = d.candies.length ? `<div class="card"><h3>🍬 糖果仓库</h3>
+    <small style="color:#888">收齐一个地区后继续捕捉就能获得糖果，点糖果选宝可梦使用</small>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px">
+    ${d.candies.map(c=>`<div onclick="pickCandyTarget('${c.item_key}')" style="border:2px solid #e9d5ff;background:#faf5ff;border-radius:12px;padding:10px 6px;text-align:center;cursor:pointer;position:relative">
+      ${c.qty>1?`<span style="position:absolute;top:-7px;right:-4px;background:#e5484d;color:#fff;border-radius:10px;font-size:11px;padding:1px 6px">×${c.qty}</span>`:""}
+      <div style="font-size:22px">${CANDY_ICON[c.type]||"🍬"}</div>
+      <div style="font-size:12px;font-weight:700">${esc(c.type_cn)}</div>
+      <div style="font-size:11px;color:#7c3aed">${c.grade}(+${c.value})</div></div>`).join("")}</div></div>`
+    : `<div class="card" style="text-align:center"><div style="font-size:26px">🍬</div>
+       <b>还没有糖果</b><div style="font-size:13px;color:#888;margin-top:4px">把一个地区的宝可梦全部收齐后，<br>继续捕捉就能收获糖果啦！</div></div>`;
+  const ledger = d.ledger&&d.ledger.length?`<div class="card"><h3>📜 最近记录</h3>
+    ${d.ledger.slice(0,8).map(l=>`<div style="display:flex;justify-content:space-between;font-size:12px;color:#777;padding:2px 0">
+      <span>${l.delta>0?"获得":"使用"} ${esc(l.name_cn)}</span><span>${esc(String(l.create_time||"").slice(5,16))}</span></div>`).join("")}</div>`:"";
+  $("#app").innerHTML = badges + candies + ledger;
+}
+async function pickCandyTarget(itemKey){
+  const rows = await api("/child/pokemon");
+  let m = document.getElementById("candym");
+  if(m) m.remove();
+  m = document.createElement("div"); m.id="candym";
+  m.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99;display:flex;align-items:center;justify-content:center";
+  m.innerHTML = `<div style="background:#fff;border-radius:16px;max-width:400px;width:92%;max-height:76vh;overflow:auto;padding:16px">
+    <h3 style="margin:0 0 8px">给谁吃这颗糖果？</h3>
+    ${rows.filter(p=>!p.sealed).map(p=>`<div onclick="useCandy('${itemKey}',${p.id})" style="display:flex;align-items:center;gap:10px;padding:8px;border-bottom:1px solid #f2f2f2;cursor:pointer">
+      <img src="/static/artwork/thumb/${p.pokedex_no}.png" width="36" onerror="this.style.display='none'">
+      <b style="flex:1">${esc(p.name)}</b><span style="color:#888;font-size:13px">Lv${p.level}</span></div>`).join("")
+      || "<small style='color:#999'>还没有可用的宝可梦</small>"}
+    ${rows.some(p=>p.sealed)?"<div style='font-size:12px;color:#9c27b0;margin-top:6px'>🔮 封印中的宝可梦要等激活后才能吃糖哦</div>":""}
+    <button class="btn-p" style="width:100%;margin-top:10px" onclick="document.getElementById('candym').remove()">先不吃</button></div>`;
+  document.body.appendChild(m);
+}
+async function useCandy(itemKey, tid){
+  try{
+    const r = await api("/child/items/use",{method:"POST",body:{item_key:itemKey, trainer_pokemon_id:tid}});
+    document.getElementById("candym").remove();
+    const cn = { lv:`升 ${r.value} 级`, atk:`攻击 +${r.value}`, def:`防御 +${r.value}`, spd:`速度 +${r.value}`, hp:`体力 +${r.value}` }[r.type];
+    let msg = `🎉 ${r.name} 吃了糖果：${cn}！`;
+    if(r.evolved_to && r.evolved_to.length) msg += ` 进化成 ${r.evolved_to.join("、")} 啦！！`;
+    toast(msg, 3200);
+    bag();
+  }catch(e){}
+}
+
 /* ---------- 导航 ---------- */
-const VIEWS = { home, poke, battle };
+const VIEWS = { home, poke, battle, bag };
 async function go(v){
   S.view=v;
   document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.v===v));
@@ -592,7 +653,7 @@ async function go(v){
 async function enter(name){
   $("#h-sub").innerHTML = esc(name)+' <span onclick="entryModal()" style="cursor:pointer;opacity:.85;margin-left:6px" title="生成桌面快捷链接">🔗</span>';
   const n=$("#nav"); n.style.display="flex";
-  n.innerHTML = [["home","🏠 打卡"],["poke","📔 宝可梦"],["battle","⚔️ 冒险"]]
+  n.innerHTML = [["home","🏠 打卡"],["poke","📔 宝可梦"],["battle","⚔️ 冒险"],["bag","🎒 道具"]]
     .map(([k,l])=>`<button data-v="${k}" onclick="go('${k}')">${l}</button>`).join("")
     + `<button onclick="location.href='/guide'">🗺️ 指南</button>`;
   go("home");

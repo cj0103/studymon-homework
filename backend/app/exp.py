@@ -175,9 +175,14 @@ def exp_floor(exp_group: str, level: int) -> int:
     rows = db.q(f"SELECT {col} e FROM level_exp_table WHERE level=%s", (level,))
     return max(1, rows[0]["e"]) if rows else 1
 
-def cap_split(pre_cap: int, carry_in: int) -> tuple[int, int]:
-    """按每日上限拆分：本日可发 = min(上限-前日顺延, 本日额+顺延)；返回(本日实发, 顺延至次日)"""
+def cap_split(pre_cap: int, carry_in: int, student_id: int = 0) -> tuple[int, int]:
+    """按每日上限拆分：本日可发 = min(上限-前日顺延, 本日额+顺延)；返回(本日实发, 顺延至次日)
+    v25 徽章经验：日上限与今日额度同乘徽章倍率 (1 + pct/100 × 徽章数)，
+    pre_cap 已在 calc 阶段乘过倍率，这里只放大 cap。student_id=0 兼容旧调用（无加成）。"""
     cap = db.cfg("daily_cap", "320", int)
+    if student_id:
+        from . import items as itemsmod
+        cap = int(cap * itemsmod.badge_exp_mult(student_id))
     avail_today = max(0, cap - carry_in)
     grant = min(pre_cap, avail_today)
     carry_to = pre_cap - grant

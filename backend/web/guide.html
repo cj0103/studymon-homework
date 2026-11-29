@@ -59,8 +59,7 @@ async function load(){
     <div style="font-size:13px;color:#92400e;line-height:1.8">
       关都分为 <b>8 个大区域</b>，每区一座道馆——打赢道馆拿徽章就解锁下一片区域。<br>
       冒险页的「野生遭遇」在当前区域随机遇到下方清单里的宝可梦，<b>每天可捕捉 3 次</b>（周六、周日都能抓 3 只）。<br>
-      通关过的区域可以在冒险页<b>下拉切换回去</b>补抓图鉴（未解锁的区域去不了）。<br>
-      <b>图鉴里还没有的宝可梦更容易遇到</b>——收集狂赚！<br>
+      <b>每只宝可梦只能捕捉一次</b>——抓到就打勾✔，本区清单全勾齐后再去捕捉就能收获<b>糖果🍬</b>（等级糖直接升级，属性糖加能力值）。<br>
       皮卡丘是你的<b>不进化伙伴</b>（像动画里一样拒绝进化！），想要雷丘要自己去<span class="lv">区域2·发电厂一带</span>抓。<br>
       其余宝可梦到级就会自动进化，进化后新招式自动学会。<br>
       <b>⛰️ 野怪等级本区固定</b>：每区野怪等级都不超过本区道馆推荐等级（推荐级−4 封顶），
@@ -71,13 +70,13 @@ async function load(){
       `集齐 ${rg.unlock_badges} 枚徽章（到【${gymBadges[rg.unlock_badges-1]}】）解锁`;
     return `<div class="card region ${rg.unlocked?"":"lock"}">
       <h3>${rg.unlocked?"✅":"🔒"} 区域${rg.id} · ${esc(rg.name)}
-        <span style="float:right;font-size:12px;color:#888">${rg.pokemon.length} 种</span></h3>
+        <span style="float:right;font-size:12px;color:${rg.caught_n>=rg.total_n&&rg.total_n?"#16a34a":"#888"}">${rg.caught_n||0}/${rg.total_n||rg.pokemon.length} ${rg.caught_n>=rg.total_n&&rg.total_n?"✔全收齐":""}</span></h3>
       <div style="font-size:13px;color:#666">${goal}</div>
       <div class="gymline">🏅 本区征战目标：${gyms.map(x=>`${esc(x.gym_name)}<span class="lv">(推荐Lv${x.recommend_level})</span>`).join("　")}<br>
       <span style="color:#a16207;font-size:12px">打败他们获得【${gyms.map(x=>esc(x.badge_name)).join("】【")}】，${rg.id<8?"并解锁下一片野外地盘":"集齐8枚徽章后，石英高原冠军联赛见！"}！</span></div>
       <div style="margin-top:8px">${rg.pokemon.map(p=>
-        `<span class="pill ${p.owned?"own":""}" title="${esc(p.type1)}${p.type2?"/"+esc(p.type2):""} Lv${p.lo}~${p.hi}">
-          <img src="/static/artwork/thumb/${p.pokedex_no}.png" loading="lazy" onerror="this.style.display='none'">${p.owned?esc(p.name):"？？？"}</span>`).join("")}</div>
+        `<span class="pill ${p.owned?"own":""}" title="${esc(p.type1)}${p.type2?"/"+esc(p.type2):""} Lv${p.lo}~${p.hi}${p.caught?" · 已捕捉":""}">
+          <img src="/static/artwork/thumb/${p.pokedex_no}.png" loading="lazy" onerror="this.style.display='none'" style="${p.caught?"opacity:.45":""}">${p.owned?esc(p.name):"？？？"}${p.caught?" ✔":""}</span>`).join("")}</div>
     </div>`;
   }).join("")}
   <div class="card" style="background:linear-gradient(135deg,#faf5ff,#f3e8ff)">

@@ -166,6 +166,7 @@ def main():
         _run(c, os.path.join(DATA_DIR, "00_schema.sql"), ignore=True)
         _run(c, os.path.join(SQL_DIR, "01_business.sql"), ignore=True)
         _run(c, os.path.join(SQL_DIR, "02_device_token.sql"), ignore=True)
+        _run(c, os.path.join(SQL_DIR, "03_items_v25.sql"), ignore=True)
         for f in sorted(glob.glob(os.path.join(DATA_DIR, "0[1-6]*.sql"))):
             _run(c, f, ignore=True)
         for col, table, ddl in [("pin", "student_user", "VARCHAR(10)"),
@@ -193,6 +194,7 @@ def main():
             _run(cur, os.path.join(DATA_DIR, "00_schema.sql"))
             _run(cur, os.path.join(SQL_DIR, "01_business.sql"))
             _run(cur, os.path.join(SQL_DIR, "02_device_token.sql"), ignore=True)
+            _run(cur, os.path.join(SQL_DIR, "03_items_v25.sql"), ignore=True)
             for col, table, ddl in [("pin", "student_user", "VARCHAR(10) NULL"),
                                     ("exp_mode", "student_user", "VARCHAR(10) NULL"),
                                     ("slot", "trainer_pokemon", "TINYINT NULL"),

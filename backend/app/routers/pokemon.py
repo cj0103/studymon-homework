@@ -11,11 +11,14 @@ router = APIRouter()
 STAT_COLS = {"hp": "base_hp", "atk": "base_atk", "def": "base_def", "spd": "base_speed"}
 
 def stats_at(base, level):
-    """DV=7：stat=int(((base+7)*2*lv)/100)+5；HP 另 +lv+10"""
+    """DV=7：stat=int(((base+7)*2*lv)/100)+5；HP 另 +lv+10。
+    v25 属性糖果：base 上带 bonus_hp/atk/def/spd（LEFT JOIN pokemon_bonus 注入，缺省0）
+    时逐维叠加——图鉴/详情/战斗三处同一出口，数值天然同源。"""
     out = {}
     for k, col in STAT_COLS.items():
         v = int(((base[col] + 7) * 2 * level) / 100) + 5
         out[k] = v + (level + 10) if k == "hp" else v
+        out[k] += int(base.get(f"bonus_{k}") or 0)
     return out
 
 def learnable(pokedex_no, level):
@@ -40,8 +43,10 @@ def skill_details(ids):
 @router.get("/child/pokemon")
 def my_pokemon(tok=Depends(kid_auth)):
     rows = db.q("SELECT tp.*, pb.name, pb.type1, pb.type2, pb.exp_group, "
-                "pb.base_hp, pb.base_atk, pb.base_def, pb.base_speed "
+                "pb.base_hp, pb.base_atk, pb.base_def, pb.base_speed, "
+                "bn.bonus_hp, bn.bonus_atk, bn.bonus_def, bn.bonus_spd "
                 "FROM trainer_pokemon tp JOIN pokemon_base pb ON pb.pokedex_no=tp.pokedex_no "
+                "LEFT JOIN pokemon_bonus bn ON bn.trainer_pokemon_id=tp.id "
                 "WHERE tp.student_id=%s ORDER BY tp.is_in_team DESC, tp.slot, tp.id", (tok["uid"],))
     for r in rows:
         r["stats"] = stats_at(r, r["level"])
@@ -72,8 +77,10 @@ def my_pokemon(tok=Depends(kid_auth)):
 def pokemon_detail(tid: int, tok=Depends(kid_auth)):
     """单只详情：档案(分类/身高体重/图鉴简介) + 四维 + 已学技能袋 + 携带 + 下一技能预告"""
     rows = db.q("SELECT tp.*, pb.name, pb.type1, pb.type2, pb.exp_group, "
-                "pb.base_hp, pb.base_atk, pb.base_def, pb.base_speed "
+                "pb.base_hp, pb.base_atk, pb.base_def, pb.base_speed, "
+                "bn.bonus_hp, bn.bonus_atk, bn.bonus_def, bn.bonus_spd "
                 "FROM trainer_pokemon tp JOIN pokemon_base pb ON pb.pokedex_no=tp.pokedex_no "
+                "LEFT JOIN pokemon_bonus bn ON bn.trainer_pokemon_id=tp.id "
                 "WHERE tp.id=%s AND tp.student_id=%s", (tid, tok["uid"]))
     if not rows:
         raise HTTPException(404, "这只宝可梦不是你的")
@@ -197,6 +204,12 @@ def guide(tok=Depends(kid_auth)):
     owned = dexline.lit_set(tok["uid"])
     badges_now = len(json.loads(db.q("SELECT badge_json FROM student_user WHERE id=%s",
                                      (tok["uid"],))[0]["badge_json"] or "[]"))
+    # v25 清单制：该区"已抓过"物种（region_caught 打勾口径，与野生池剔除同源）
+    caught_rows = db.q("SELECT region_id, pokedex_no FROM region_caught WHERE student_id=%s",
+                       (tok["uid"],))
+    caught_map = {}
+    for cr in caught_rows:
+        caught_map.setdefault(cr["region_id"], set()).add(cr["pokedex_no"])
     out = []
     for reg in regions:
         rows = db.q(
@@ -216,7 +229,10 @@ def guide(tok=Depends(kid_auth)):
                          "type1": r["type1"], "type2": r["type2"],
                          "lo": r["lo"], "hi": r["hi"],
                          "owned": r["pokedex_no"] in owned,
-                         "own": r["pokedex_no"] in owned} for r in rows],
+                         "own": r["pokedex_no"] in owned,
+                         "caught": r["pokedex_no"] in caught_map.get(reg["id"], set())} for r in rows],
+            "caught_n": len(caught_map.get(reg["id"], set())),
+            "total_n": len(rows),
         })
     total = db.q("SELECT COUNT(*) n FROM pokemon_base")[0]["n"]
     # 道馆礼物：过第 i 馆送一只封印传说伙伴（连击满 7 天激活，等级跟随队伍最强）

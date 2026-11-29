@@ -7,6 +7,9 @@ v5a：出手顺序遵照原作——先制招(priority)>速度(spd，麻痹减�
 v5b：PP 体力系统——每招每场限用 max_pp 次（skill_base 按威力归档），会话内扣减；
      我方换人上场时该只 PP 全部回满（原作"换人 PP 独立"的儿童化简化）；
      对方 AI 选招剔除吸血类（防孩子面对无限吸盾，单向体验）。
+v25：图鉴清单制——每区每怪首捕成功后永久退出该区野生池（region_caught）；
+     全区收齐后进该区=糖果田：遭遇该区已抓怪轮转，捕捉必得糖果（档位=区映射）；
+     重复捕捉经验包（v10）停用，价值由糖果承接（规则不叠加，避免双重奖励）。
 """
 import datetime as dt
 import json
@@ -15,7 +18,18 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from .. import db
 from ..auth import kid_auth
+from .. import items as itemsmod
 from .pokemon import stats_at, learnable
+
+
+def _uncaught_pool(sid, region_id):
+    """v25 清单制：该区未抓物种的野生池行（region_caught 过滤）。"""
+    pool = db.q("SELECT pokedex_no, min_level, max_level, catch_weight FROM region_wild_pokemon "
+                "WHERE region_id=%s", (region_id,))
+    caught = {r["pokedex_no"] for r in db.q(
+        "SELECT pokedex_no FROM region_caught WHERE student_id=%s AND region_id=%s",
+        (sid, region_id))}
+    return [p for p in pool if p["pokedex_no"] not in caught], len(pool), len(caught)
 
 router = APIRouter()
 SESSIONS: dict[str, dict] = {}          # 内存会话，服务重启即失效（符合"增益不持久"规则）
@@ -194,9 +208,12 @@ _CUR_SESS = [None]  # 当前会话引用（供 _apply_status_effect 访问 buffs
 # ---------------- 会话构建 ----------------
 
 def _team_payload(sid):
+    # v25：LEFT JOIN pokemon_bonus 注入属性糖果增量（无行则 NULL→stats_at 按0处理）
     rows = db.q("SELECT tp.id, tp.pokedex_no, tp.level, tp.learned_skill_json, "
-                "pb.name, pb.type1, pb.type2, pb.base_hp, pb.base_atk, pb.base_def, pb.base_speed "
+                "pb.name, pb.type1, pb.type2, pb.base_hp, pb.base_atk, pb.base_def, pb.base_speed, "
+                "pb2.bonus_hp, pb2.bonus_atk, pb2.bonus_def, pb2.bonus_spd "
                 "FROM trainer_pokemon tp JOIN pokemon_base pb ON pb.pokedex_no=tp.pokedex_no "
+                "LEFT JOIN pokemon_bonus pb2 ON pb2.trainer_pokemon_id=tp.id "
                 "WHERE tp.student_id=%s AND tp.is_in_team=1 AND tp.sealed=0 ORDER BY tp.slot", (sid,))
     out = []
     for r in rows:
@@ -356,10 +373,20 @@ def availability(tok=Depends(kid_auth)):
     bands = {r["region_id"]: r for r in db.q(
         "SELECT region_id, MIN(min_level) lo, MAX(max_level) hi "
         "FROM region_wild_pokemon GROUP BY region_id")}
+    # v25 清单制：每区已抓数/总数（图鉴打勾 + 糖果田标记）
+    caught_rows = db.q("SELECT region_id, COUNT(*) n FROM region_caught "
+                       "WHERE student_id=%s GROUP BY region_id", (stu["id"],))
+    got = {r["region_id"]: r["n"] for r in caught_rows}
+    total_rows = db.q("SELECT region_id, COUNT(DISTINCT pokedex_no) n FROM region_wild_pokemon "
+                      "GROUP BY region_id")
+    tot = {r["region_id"]: r["n"] for r in total_rows}
     regions = [{"id": r["id"], "name": r["region_name"],
                 "lo": bands[r["id"]]["lo"] if r["id"] in bands else None,
                 "hi": bands[r["id"]]["hi"] if r["id"] in bands else None,
-                "unlocked": len(badges) >= r["unlock_badge_count"]} for r in regs]
+                "unlocked": len(badges) >= r["unlock_badge_count"],
+                "caught_n": got.get(r["id"], 0), "total_n": tot.get(r["id"], 0),
+                "all_done": tot.get(r["id"], 1) > 0 and got.get(r["id"], 0) >= tot.get(r["id"], 0)}
+               for r in regs]
     caught, left, limit = _catch_state(stu)
     return {"weekend": weekend, "badges": badges,
             "next_gym": nxt, "can_battle": open_now,
@@ -412,9 +439,12 @@ def set_hunt_region(body: dict, tok=Depends(kid_auth)):
     return {"ok": True, "hunt_region": rid}
 
 @router.post("/child/battle/wild")
-def wild_battle(tok=Depends(kid_auth)):
+def wild_battle(body: dict | None = None, tok=Depends(kid_auth)):
     if not _battle_open():
         raise HTTPException(400, "野外捕获只在周末开放")
+
+    def body_confirm():
+        return bool((body or {}).get("candy_confirm"))
     sid = tok["uid"]
     stu = db.q("SELECT * FROM student_user WHERE id=%s", (sid,))[0]
     # v11：当日额度（懒重置）；周六/周日各 daily_catch_limit(3) 次，学习日由家长开关决定
@@ -423,17 +453,35 @@ def wild_battle(tok=Depends(kid_auth)):
         raise HTTPException(400, f"今天的 {limit} 次捕获用完啦，明天再来")
     # v9：hunt_region_id>0 用选定区（选区时已校验解锁），0=跟随剧情进度区
     hunt = (stu.get("hunt_region_id") or 0) or stu["current_region_id"]
-    pool = _wild_pool(hunt)
-    if not pool:
+    uncaught, pool_total, caught_n = _uncaught_pool(sid, hunt)
+    if pool_total == 0:
         raise HTTPException(400, "本区域野生池为空")
-    # v11：图鉴未收录优先——未拥有的权重 ×5（家长定稿：加权而非必出，保留重复遭遇野趣）
-    # v17：改用捕捉谱系口径——进化后其前身不再算"未拥有"（防低级形态刷回高概率，
-    # 也避免与进化后的同链成员重复共存，如队伍同时有拉达+小拉达）
-    from .. import dexline
-    owned = dexline.lit_set(sid)
-    weights = [p["catch_weight"] * (1 if p["pokedex_no"] in owned else
-                                    db.cfg("new_pokemon_weight_mult", "5", int)) for p in pool]
-    pick = random.choices(pool, weights=weights)[0]
+    # v25 糖果田：全区收齐后仍可遇怪（该区已抓怪轮转），捕捉必得糖果。
+    # 前端约定：先不带 confirm 调用本接口 → 返回 need_candy_confirm 提示且**不扣额度**；
+    # 孩子确认"继续（获得糖果）"后带 candy_confirm=1 重发，才真正遭遇+扣额度。
+    if not uncaught:
+        if not body_confirm():
+            return {"result": "need_candy_confirm", "region": hunt,
+                    "msg": "本区宝可梦已全部收齐！继续捕捉将获得糖果",
+                    "catch_left": left, "catch_limit": limit}
+        caught_ids = [r["pokedex_no"] for r in db.q(
+            "SELECT pokedex_no FROM region_caught WHERE student_id=%s AND region_id=%s "
+            "ORDER BY pokedex_no", (sid, hunt))]
+        rows = db.q("SELECT pokedex_no, min_level, max_level FROM region_wild_pokemon "
+                    "WHERE region_id=%s AND pokedex_no IN (%s)"
+                    % ("%s", ",".join(["%s"] * len(caught_ids))), [hunt] + caught_ids)
+        pick = random.choice(rows) if rows else None
+        if pick is None:
+            raise HTTPException(400, "本区域野生池为空")
+        candy = itemsmod.roll_candy(hunt)
+    else:
+        # v11/v17 原逻辑（权重+未收录加权）仅在未收齐时生效；清单制下权重=未抓怪间的出现倾向
+        from .. import dexline
+        owned = dexline.lit_set(sid)
+        weights = [p["catch_weight"] * (1 if p["pokedex_no"] in owned else
+                                        db.cfg("new_pokemon_weight_mult", "5", int)) for p in uncaught]
+        pick = random.choices(uncaught, weights=weights)[0]
+        candy = None
     no = pick["pokedex_no"]
     # v6：不再动态跟随队伍等级，直接在本怪静态带 [min,max] 内均匀随机
     lv = random.randint(pick["min_level"], min(pick["max_level"], 50))
@@ -452,13 +500,14 @@ def wild_battle(tok=Depends(kid_auth)):
             "types": [x for x in (pb["type1"], pb["type2"]) if x], "stats": st, "hp": st["hp"],
             "moves": moves, "move_weights": weights, "status": None}]
     _init_pp(foe)
-    sess = {"kind": "wild", "sid": sid, "wild": pick, "wild_level": lv,
-            "my": _team_payload(sid), "foe": foe, "buffs": {}}
+    sess = {"kind": "wild", "sid": sid, "wild": pick, "wild_level": lv, "wild_region": hunt,
+            "my": _team_payload(sid), "foe": foe, "buffs": {}, "candy": candy}
     if not sess["my"]:
         raise HTTPException(400, "先设置出战队伍")
     SESSIONS[sid] = sess
     _consume_catch(sid)   # v11：遭遇即扣一次当日额度（开战斗即消耗，防反复刷新遭遇）
-    return _battle_payload(sess, session_id=sid, kindWild=True)
+    return _battle_payload(sess, session_id=sid, kindWild=True,
+                           **({"candyField": True} if candy else {}))
 
 def _foe_move_pick(foe):
     """野怪按权重选招（异常招×0.5、吸血招×0），道馆怪均匀（兜底也剔除吸血）。"""
@@ -522,48 +571,37 @@ def act(body: dict, tok=Depends(kid_auth)):
             p = min(0.95, p * 1.5)
         if random.random() < p:
             no = sess["foe"][0]["pokedex_no"]
-            # v17：重复捕捉落点改走捕捉谱系——小拉达进化成拉达后再遇小拉达，
-            # 经验包喂给拉达（同链持有者），不再误入背包新建重复怪、也不误判封印兜底
-            from .. import dexline
-            tid = dexline.catch_target(sid, no)
-            if tid and db.q("SELECT id FROM trainer_pokemon WHERE id=%s AND sealed=1", (tid,)):
-                # 已拥有封印中的同链伙伴（理论上野生池不含赠礼怪，防御性兜底）：不入袋不加经验
-                db.x("INSERT INTO battle_record(student_id,kind,ref_id,result) VALUES(%s,'wild',%s,'catch')", (sid, no))
-                SESSIONS.pop(sid, None)
-                return {"result": "catch", "pokedex_no": no}
-            if tid:
-                # v10：重复捕捉=礼物式经验包（+1 级门槛等值，只加不减），
-                # 不直接抬 level——level 仍由经验驱动 level_for 结算，与升级曲线自洽
-                from .. import exp as expmod
-                up = db.q("SELECT tp.level, tp.pokedex_no, pb.exp_group FROM trainer_pokemon tp "
-                          "JOIN pokemon_base pb ON pb.pokedex_no=tp.pokedex_no WHERE tp.id=%s",
-                          (tid,))[0]
-                grp = up["exp_group"] or "medium"
-                # 礼物式经验包：抬到下一级门槛（下方重读后 level_for 结算成 +1 级）
-                nxt_floor = expmod.exp_floor(grp, min(50, up["level"] + 1))
-                db.x("UPDATE trainer_pokemon SET total_exp=MAX(total_exp,%s) WHERE id=%s",
-                     (nxt_floor, tid))
-                row = db.q("SELECT tp.level, tp.total_exp, pb.exp_group, tp.learned_skill_json, tp.known_skill_json "
-                           "FROM trainer_pokemon tp JOIN pokemon_base pb ON pb.pokedex_no=tp.pokedex_no "
-                           "WHERE tp.id=%s", (tid,))[0]
-                new_lv = expmod.level_for(row["exp_group"] or "medium", row["total_exp"])
-                if new_lv > row["level"]:
-                    db.x("UPDATE trainer_pokemon SET level=%s WHERE id=%s", (new_lv, tid))
-                    from .. import skills as skillmod
-                    # 已学袋按**落点自身形态**回填（喂给拉达用拉达学习池，不能用野怪形态号）
-                    skillmod.ensure_known(tid, up["pokedex_no"], new_lv, row["known_skill_json"], row["learned_skill_json"])
+            out_extra = {}
+            candy = sess.get("candy")
+            if candy:
+                # v25 糖果田：捕捉必得糖果（清单制下不再有"重复捕捉"，v10 经验包通道退役）
+                itemsmod.add_item(sid, candy, 1, "gain_catch", no)
+                out_extra = {"candy": candy,
+                             "candy_cn": (itemsmod.CANDY_TYPES.get(candy.split("_")[1], "")
+                                          + candy.split("_")[2])}
             else:
-                skills = learnable(no, lv)
-                # v10：入袋经验=该经验组升到捕获等级的门槛值（原写死 0 → 首次发经验掉回 Lv1 的 bug）
-                from .. import exp as expmod
-                grp = db.q("SELECT exp_group FROM pokemon_base WHERE pokedex_no=%s", (no,))[0]["exp_group"] or "medium"
-                db.x("INSERT INTO trainer_pokemon(student_id,pokedex_no,level,total_exp,learned_skill_json,known_skill_json,is_in_team) "
-                     "VALUES(%s,%s,%s,%s,%s,%s,0)",
-                     (sid, no, lv, expmod.exp_floor(grp, lv), json.dumps(skills), json.dumps(skills)))
+                # v25 清单制首捕：先记 region_caught（永久退出该区野生池），再入袋
+                reg = sess.get("wild_region") or 0
+                if not db.q("SELECT id FROM region_caught WHERE student_id=%s AND region_id=%s "
+                            "AND pokedex_no=%s", (sid, reg, no)):
+                    db.x("INSERT INTO region_caught(student_id,region_id,pokedex_no) VALUES(%s,%s,%s)",
+                         (sid, reg, no))
+                # 防御性兜底：清单口径（region_caught）与背包（dexline）短暂不一致时不误建重复怪
+                from .. import dexline
+                tid = dexline.catch_target(sid, no)
+                if tid and db.q("SELECT id FROM trainer_pokemon WHERE id=%s AND sealed=1", (tid,)):
+                    pass                                   # 封印同链：不入袋不加经验
+                elif not tid:
+                    skills = learnable(no, lv)
+                    from .. import exp as expmod
+                    grp = db.q("SELECT exp_group FROM pokemon_base WHERE pokedex_no=%s", (no,))[0]["exp_group"] or "medium"
+                    db.x("INSERT INTO trainer_pokemon(student_id,pokedex_no,level,total_exp,learned_skill_json,known_skill_json,is_in_team) "
+                         "VALUES(%s,%s,%s,%s,%s,%s,0)",
+                         (sid, no, lv, expmod.exp_floor(grp, lv), json.dumps(skills), json.dumps(skills)))
             # v11：额度已在遭遇（开战斗）时扣过，捕获成功不再重复扣
             db.x("INSERT INTO battle_record(student_id,kind,ref_id,result) VALUES(%s,'wild',%s,'catch')", (sid, no))
             SESSIONS.pop(sid, None)
-            return {"result": "catch", "pokedex_no": no}
+            return {"result": "catch", "pokedex_no": no, **out_extra}
         return _battle_payload(sess, msg="精灵球弹开了！", messages=["精灵球弹开了！"])
     # attack —— v5a 三段式回合：双方选招 → 定序 → 按序执行（被击杀者失去行动）
     my = sess["my"][sess.get("my_idx", 0)]
