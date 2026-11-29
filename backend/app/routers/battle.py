@@ -22,14 +22,62 @@ from .. import items as itemsmod
 from .pokemon import stats_at, learnable
 
 
-def _uncaught_pool(sid, region_id):
-    """v25 清单制：该区未抓物种的野生池行（region_caught 过滤）。"""
+def _chain_adj():
+    """进化图双向邻接 + 传递闭包缓存（v25.1c 已抓口径三层兜底共用）。"""
+    evo_to, evo_from = {}, {}
+    for e in db.q("SELECT from_no, to_no FROM pkm_evolution"):
+        evo_to.setdefault(e["from_no"], []).append(e["to_no"])
+        evo_from.setdefault(e["to_no"], []).append(e["from_no"])
+    cache = {}
+
+    def closure(n, adj):                          # 进化图已验证无环
+        key = (n, id(adj))
+        if key not in cache:
+            out, stack = set(), [n]
+            while stack:
+                x = stack.pop()
+                for t in adj.get(x, ()):
+                    if t not in out:
+                        out.add(t); stack.append(t)
+            cache[key] = out
+        return cache[key]
+    return evo_to, evo_from, closure
+
+
+def _caught_effective(sid, region_id, pool_nos, bag_lines=None):
+    """v25.1c 清单制"已捕"集合——糖果田判定与图鉴/管理页显示**唯一口径**。
+    两层信号，任一命中即算已捕：
+     ① region_caught 清单记录——捕捉事件的**持久证据**，孩子抓到后进化/放生
+        都不丢（糖果田判定的主依据，不依赖背包现值）；
+     ② 背包现值——池内种自身在袋，或袋中有它的**后代**（抓到后进化：绿毛虫
+        记录丢失但巴大蝶在袋），或袋中有它的**祖先**（v25 上线前赠礼入袋等
+        人造记录，从未野外复捕因而不回填清单）。
+    返回 (已捕编号集合, 池行数)。"""
     pool = db.q("SELECT pokedex_no, min_level, max_level, catch_weight FROM region_wild_pokemon "
                 "WHERE region_id=%s", (region_id,))
+    if pool_nos is None:
+        pool_nos = {p["pokedex_no"] for p in pool}
+    if bag_lines is None:
+        bag_lines = {r["pokedex_no"] for r in db.q(
+            "SELECT DISTINCT pokedex_no FROM trainer_pokemon WHERE student_id=%s", (sid,))}
     caught = {r["pokedex_no"] for r in db.q(
         "SELECT pokedex_no FROM region_caught WHERE student_id=%s AND region_id=%s",
         (sid, region_id))}
-    return [p for p in pool if p["pokedex_no"] not in caught], len(pool), len(caught)
+    evo_to, evo_from, closure = _chain_adj()
+    eff = set(caught)
+    for no in pool_nos:
+        if no in eff:
+            continue
+        kin = {no} | closure(no, evo_to) | closure(no, evo_from)
+        if (kin & caught) or (kin & bag_lines):
+            eff.add(no)                           # ①清单记录 或 ②袋中现值（含双向亲缘）
+    return eff, pool
+
+
+def _uncaught_pool(sid, region_id):
+    """v25 清单制：该区未捕物种的野生池行。糖果田判定入口（口径见 _caught_effective）。"""
+    eff, pool = _caught_effective(sid, region_id, None)
+    return [p for p in pool if p["pokedex_no"] not in eff], len(pool), len(eff)
 
 router = APIRouter()
 SESSIONS: dict[str, dict] = {}          # 内存会话，服务重启即失效（符合"增益不持久"规则）
@@ -373,40 +421,17 @@ def availability(tok=Depends(kid_auth)):
     bands = {r["region_id"]: r for r in db.q(
         "SELECT region_id, MIN(min_level) lo, MAX(max_level) hi "
         "FROM region_wild_pokemon GROUP BY region_id")}
-    # v25 清单制：每区已抓数/总数（图鉴打勾 + 糖果田标记）
-    # v25.1 口径修正：抓到后进化→背包落库的是进化后编号，原始种记录会"漏勾"。
-    # 按进化链回溯：原始种已抓，或其任一进化形态在孩子背包里 → 算已抓。
-    # （注意：遭遇池 _uncaught_pool 仍按原始编号过滤，进化后的怪不会再刷出，行为不变）
-    evo_to = {}
-    for e in db.q("SELECT from_no, to_no FROM pkm_evolution"):
-        evo_to.setdefault(e["from_no"], []).append(e["to_no"])
-
-    def _descendants(n):
-        out, stack = set(), [n]
-        while stack:
-            x = stack.pop()
-            for t in evo_to.get(x, ()):
-                if t not in out:
-                    out.add(t); stack.append(t)
-        return out
-
-    bag_lines = {r["pokedex_no"] for r in db.q(
-        "SELECT DISTINCT pokedex_no FROM trainer_pokemon WHERE student_id=%s", (stu["id"],))}
-    got = {}
-    for r in db.q("SELECT region_id, pokedex_no FROM region_caught WHERE student_id=%s", (stu["id"],)):
-        eff = {r["pokedex_no"]} | _descendants(r["pokedex_no"])
-        if eff & bag_lines:
-            got[r["region_id"]] = got.get(r["region_id"], 0) + 1
-    total_rows = db.q("SELECT region_id, COUNT(DISTINCT pokedex_no) n FROM region_wild_pokemon "
-                      "GROUP BY region_id")
-    tot = {r["region_id"]: r["n"] for r in total_rows}
-    regions = [{"id": r["id"], "name": r["region_name"],
-                "lo": bands[r["id"]]["lo"] if r["id"] in bands else None,
-                "hi": bands[r["id"]]["hi"] if r["id"] in bands else None,
-                "unlocked": len(badges) >= r["unlock_badge_count"],
-                "caught_n": got.get(r["id"], 0), "total_n": tot.get(r["id"], 0),
-                "all_done": tot.get(r["id"], 1) > 0 and got.get(r["id"], 0) >= tot.get(r["id"], 0)}
-               for r in regs]
+    # v25.1c 已抓数/总数：直接走 _uncaught_pool（糖果田判定同一函数）——
+    # 显示数字与糖果田触发**结构性一致**，进化/赠礼入袋等场景不再漂移
+    regions = []
+    for r in regs:
+        _, ptotal, pcaught = _uncaught_pool(stu["id"], r["id"])
+        regions.append({"id": r["id"], "name": r["region_name"],
+                        "lo": bands[r["id"]]["lo"] if r["id"] in bands else None,
+                        "hi": bands[r["id"]]["hi"] if r["id"] in bands else None,
+                        "unlocked": len(badges) >= r["unlock_badge_count"],
+                        "caught_n": pcaught, "total_n": ptotal,
+                        "all_done": ptotal > 0 and pcaught >= ptotal})
     caught, left, limit = _catch_state(stu)
     return {"weekend": weekend, "badges": badges,
             "next_gym": nxt, "can_battle": open_now,
@@ -484,15 +509,6 @@ def wild_battle(body: dict | None = None, tok=Depends(kid_auth)):
             return {"result": "need_candy_confirm", "region": hunt,
                     "msg": "本区宝可梦已全部收齐！继续捕捉将获得糖果",
                     "catch_left": left, "catch_limit": limit}
-        caught_ids = [r["pokedex_no"] for r in db.q(
-            "SELECT pokedex_no FROM region_caught WHERE student_id=%s AND region_id=%s "
-            "ORDER BY pokedex_no", (sid, hunt))]
-        rows = db.q("SELECT pokedex_no, min_level, max_level FROM region_wild_pokemon "
-                    "WHERE region_id=%s AND pokedex_no IN (%s)"
-                    % ("%s", ",".join(["%s"] * len(caught_ids))), [hunt] + caught_ids)
-        pick = random.choice(rows) if rows else None
-        if pick is None:
-            raise HTTPException(400, "本区域野生池为空")
         candy = itemsmod.roll_candy(hunt)
     else:
         # v11/v17 原逻辑（权重+未收录加权）仅在未收齐时生效；清单制下权重=未抓怪间的出现倾向
@@ -601,11 +617,21 @@ def act(body: dict, tok=Depends(kid_auth)):
                                           + candy.split("_")[2])}
             else:
                 # v25 清单制首捕：先记 region_caught（永久退出该区野生池），再入袋
+                # v25.1c 防御：会话建立时该种已被"有效口径"判捕（如糖果田轮转后旧会话
+                # 残留）→ 按糖果田补发处理，不再走首捕（防漏发糖）
                 reg = sess.get("wild_region") or 0
-                if not db.q("SELECT id FROM region_caught WHERE student_id=%s AND region_id=%s "
-                            "AND pokedex_no=%s", (sid, reg, no)):
-                    db.x("INSERT INTO region_caught(student_id,region_id,pokedex_no) VALUES(%s,%s,%s)",
-                         (sid, reg, no))
+                eff_now, _rows = _caught_effective(sid, reg, {no})
+                if sess.get("candy") is None and no in eff_now:
+                    candy = itemsmod.roll_candy(reg)
+                    itemsmod.add_item(sid, candy, 1, "gain_catch", no)
+                    out_extra = {"candy": candy,
+                                 "candy_cn": (itemsmod.CANDY_TYPES.get(candy.split("_")[1], "")
+                                              + candy.split("_")[2])}
+                else:
+                    if not db.q("SELECT id FROM region_caught WHERE student_id=%s AND region_id=%s "
+                                "AND pokedex_no=%s", (sid, reg, no)):
+                        db.x("INSERT INTO region_caught(student_id,region_id,pokedex_no) VALUES(%s,%s,%s)",
+                             (sid, reg, no))
                 # 防御性兜底：清单口径（region_caught）与背包（dexline）短暂不一致时不误建重复怪
                 from .. import dexline
                 tid = dexline.catch_target(sid, no)

@@ -204,12 +204,10 @@ def guide(tok=Depends(kid_auth)):
     owned = dexline.lit_set(tok["uid"])
     badges_now = len(json.loads(db.q("SELECT badge_json FROM student_user WHERE id=%s",
                                      (tok["uid"],))[0]["badge_json"] or "[]"))
-    # v25 清单制：该区"已抓过"物种（region_caught 打勾口径，与野生池剔除同源）
-    caught_rows = db.q("SELECT region_id, pokedex_no FROM region_caught WHERE student_id=%s",
-                       (tok["uid"],))
+    # v25.1c 清单制"已抓过"打勾：走 battle._caught_effective（糖果田判定同一口径，
+    # 三层兜底含进化回溯/赠礼入袋祖先回溯），四个显示出口结构性一致
+    from .battle import _caught_effective
     caught_map = {}
-    for cr in caught_rows:
-        caught_map.setdefault(cr["region_id"], set()).add(cr["pokedex_no"])
     out = []
     for reg in regions:
         rows = db.q(
@@ -219,6 +217,9 @@ def guide(tok=Depends(kid_auth)):
             "WHERE w.region_id=%s GROUP BY w.pokedex_no ORDER BY lo, w.pokedex_no",
             (reg["id"],))
         need = reg["unlock_badge_count"]
+        eff_caught, _ = _caught_effective(tok["uid"], reg["id"],
+                                          {r["pokedex_no"] for r in rows}, owned)
+        caught_map[reg["id"]] = eff_caught
         out.append({
             "id": reg["id"], "name": reg["region_name"],
             "unlock_badges": reg["unlock_badge_count"],

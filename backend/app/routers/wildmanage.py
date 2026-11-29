@@ -47,43 +47,30 @@ def wild_manage(tok=Depends(parent_auth)):
     from ..gift import GYM_GIFTS
     from ..wildcheck import WILD_EXCLUDE, PUPAE
     excluded = evo_nos | set(GYM_GIFTS.values()) | WILD_EXCLUDE | PUPAE
-    out, in_any_pool = [], set()
+    out, in_any_pool, pools_by_rid = [], set(), {}
     for r in regs:
         rows = db.q("SELECT pokedex_no, min_level, max_level, catch_weight FROM region_wild_pokemon "
                     "WHERE region_id=%s ORDER BY catch_weight DESC, pokedex_no", (r["id"],))
         g = rec.get(r["id"]) or {}
         nos = [x["pokedex_no"] for x in rows]
         in_any_pool.update(nos)
+        pools_by_rid[r["id"]] = set(nos)
         out.append({"id": r["id"], "name": r["region_name"],
                     "gym": g.get("gym_name", ""), "recommend_level": g.get("recommend_level"),
                     "pokemon": [{"pokedex_no": x["pokedex_no"], "name": dex[x["pokedex_no"]]["name"],
                                  "type1": dex[x["pokedex_no"]]["type1"],
                                  "type2": dex[x["pokedex_no"]]["type2"],
                                  "lo": x["min_level"], "hi": x["max_level"]} for x in rows]})
-    # v25.1 已抓口径：抓到后进化→背包落库的是进化后编号，region_caught 原始记录
-    # 会"漏勾"。改按进化链回溯：原始种已抓，或其任一进化形态在孩子背包里 → 算已抓
-    evo_to = {}                                   # from_no -> [to_no,...]
-    for e in db.q("SELECT from_no, to_no FROM pkm_evolution"):
-        evo_to.setdefault(e["from_no"], []).append(e["to_no"])
-
-    def _descendants(n):                          # 后代闭包（防环：seen）
-        out, stack = set(), [n]
-        while stack:
-            x = stack.pop()
-            for t in evo_to.get(x, ()):
-                if t not in out:
-                    out.add(t); stack.append(t)
-        return out
-
+    # v25.1c 已抓口径：与糖果田判定**同一函数**（battle._caught_effective 三层兜底：
+    # 清单记录 / 记录种进化后后代在袋 / 池种的袋中后代祖先回溯），杜绝两处数字打架
+    from .battle import _caught_effective
     caught_stat = {}
     for stu in db.q("SELECT id FROM student_user"):
         lines = {r["pokedex_no"] for r in db.q(
             "SELECT DISTINCT pokedex_no FROM trainer_pokemon WHERE student_id=%s", (stu["id"],))}
-        for r in db.q("SELECT region_id, pokedex_no FROM region_caught WHERE student_id=%s", (stu["id"],)):
-            rid = r["region_id"]
-            eff = {r["pokedex_no"]} | _descendants(r["pokedex_no"])
-            if eff & lines:                       # 原始种仍在袋 或 任一后代在袋
-                caught_stat[rid] = caught_stat.get(rid, 0) + 1
+        for rid, pool in pools_by_rid.items():
+            eff, _ = _caught_effective(stu["id"], rid, pool, lines)
+            caught_stat[rid] = caught_stat.get(rid, 0) + len(eff)
     # 候选=未入任何区 且 非排除名单（无进化链的野生怪池，151 中约占两成）
     full_dex = [{"pokedex_no": d["pokedex_no"], "name": d["name"],
                  "type1": d["type1"], "type2": d["type2"]}
