@@ -193,15 +193,26 @@ PR.wild = async ()=>{
   if(!WILD){
     WILD = await api("/parent/wild-manage");
     WILD_SEL = {};
+    // 注意：Object.keys() 产出字符串键——后续所有 WILD_SEL[rid] 必须用数字 rid 取，
+    // 混用字符串键会取到 undefined（v25.1 首版"清单 undefined 只"即此坑）
     WILD.regions.forEach(r=>{ WILD_SEL[r.id]=[...r.pokemon.map(p=>p.pokedex_no)]; });
   }
-  const nameOf = no => (WILD.dex.find(d=>d.pokedex_no===no)
-                     || (WILD.regions.flatMap(r=>r.pokemon).find(p=>p.pokedex_no===no))||{}).name || "#"+no;
+  // 名字查找序：候选池 → 8区落库清单 → 编号兜底
+  // （编辑中新加入的怪虽离开候选池，但必在别的区落库清单里——"跨区唯一"保证全局可查）
+  const nameOf = no => {
+    const cand = WILD.dex.find(d=>d.pokedex_no===no);
+    if(cand) return cand.name;
+    for(const r of WILD.regions){
+      const p = r.pokemon.find(x=>x.pokedex_no===no);
+      if(p) return p.name;
+    }
+    return "#"+no;
+  };
   const head = `<div class="card" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:10px 12px">
     <b style="font-size:14px">🌿 区域捕捉管理</b>
     <div style="font-size:12px;color:#166534;margin-top:2px">点开区域看清单：点绿色名字=移出本区；下方候选点一下=加入。等级带自动跟随道馆推荐级；全部改完底部一次保存。</div></div>`;
   const bodies = WILD.regions.map(r=>{
-    const sel = WILD_SEL[r.id];
+    const sel = WILD_SEL[r.id] || [];     // 防御：键类型错位也不至读到 undefined
     const open = WILD_OPEN===r.id;
     const caughtN = (WILD.caught_stat||{})[r.id]||0;
     const pool = r.pokemon.map(p=>p.pokedex_no);
@@ -215,7 +226,7 @@ PR.wild = async ()=>{
     return `<div class="card" style="padding:10px 12px">
       <div onclick="wildOpen(${open?0:r.id})" style="display:flex;justify-content:space-between;align-items:center;cursor:pointer">
         <b style="font-size:14px">区域${r.id} · ${esc(r.name)} ${open?"▾":"▸"}</b>
-        <span style="font-size:12px;color:#888">${r.gym?esc(r.gym)+" Lv"+r.recommend_level:""}｜清单 ${sel.size} 只｜已抓 ${caughtN}</span></div>
+        <span style="font-size:12px;color:#888">${r.gym?esc(r.gym)+" Lv"+r.recommend_level:""}｜清单 ${sel.length} 只｜已抓 ${caughtN}</span></div>
       ${open?`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${chips||'<small style="color:#c00">⚠️ 本区清空了（保存会被拦截）</small>'}</div>${cands}`:""}
     </div>`;}).join("");
   $("#app").innerHTML = head + bodies
