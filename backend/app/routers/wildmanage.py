@@ -33,16 +33,28 @@ def _bands_for(rec_level: int, n: int):
 
 @router.get("/parent/wild-manage")
 def wild_manage(tok=Depends(parent_auth)):
+    """v25.1 简化：候选池只给"可入池怪"——剔除 ①已在任一区配置的 ②进化链任何
+    环节（from/to 都算：终点与中间形态都不该手动入池，中间态由剧情表管）
+    ③道馆赠礼神兽 ④野生排除怪（皮卡丘）⑤蛹类。"""
     regs = db.q("SELECT id, region_name, unlock_badge_count FROM region_base ORDER BY id")
     rec = {g["sort"]: g for g in db.q("SELECT sort, recommend_level, gym_name FROM gym_base")}
     dex = {r["pokedex_no"]: r
            for r in db.q("SELECT pokedex_no, name, type1, type2 FROM pokemon_base ORDER BY pokedex_no")}
-    out = []
+    # 进化链全环节（含起点/中间/终点）：一律不进候选
+    evo_nos = set()
+    for e in db.q("SELECT from_no, to_no FROM pkm_evolution"):
+        evo_nos.add(e["from_no"]); evo_nos.add(e["to_no"])
+    from ..gift import GYM_GIFTS
+    from ..wildcheck import WILD_EXCLUDE, PUPAE
+    excluded = evo_nos | set(GYM_GIFTS.values()) | WILD_EXCLUDE | PUPAE
+    out, in_any_pool = [], set()
     for r in regs:
         rows = db.q("SELECT pokedex_no, min_level, max_level, catch_weight FROM region_wild_pokemon "
                     "WHERE region_id=%s ORDER BY catch_weight DESC, pokedex_no", (r["id"],))
         g = rec.get(r["id"]) or {}
-        out.append({"id": r["id"], "name": r["name"] if "name" in r else r["region_name"],
+        nos = [x["pokedex_no"] for x in rows]
+        in_any_pool.update(nos)
+        out.append({"id": r["id"], "name": r["region_name"],
                     "gym": g.get("gym_name", ""), "recommend_level": g.get("recommend_level"),
                     "pokemon": [{"pokedex_no": x["pokedex_no"], "name": dex[x["pokedex_no"]]["name"],
                                  "type1": dex[x["pokedex_no"]]["type1"],
@@ -50,8 +62,11 @@ def wild_manage(tok=Depends(parent_auth)):
                                  "lo": x["min_level"], "hi": x["max_level"]} for x in rows]})
     caught_stat = {x["region_id"]: x["n"] for x in db.q(
         "SELECT region_id, COUNT(*) n FROM region_caught GROUP BY region_id")}
+    # 候选=未入任何区 且 非排除名单（无进化链的野生怪池，151 中约占两成）
     full_dex = [{"pokedex_no": d["pokedex_no"], "name": d["name"],
-                 "type1": d["type1"], "type2": d["type2"]} for d in dex.values()]
+                 "type1": d["type1"], "type2": d["type2"]}
+                for d in dex.values()
+                if d["pokedex_no"] not in excluded and d["pokedex_no"] not in in_any_pool]
     return {"regions": out, "dex": full_dex, "caught_stat": caught_stat}
 
 

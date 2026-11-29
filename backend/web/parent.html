@@ -187,52 +187,65 @@ async function addTask(){ const n=$("#nt").value.trim(); if(!n)return;
   const t = await api("/tasks"); TASKS=t; paint(); }
 async function saveCfg(k){ await api("/config",{method:"PUT",body:{key:k,value:$("#cf_"+k).value}}); toast("已保存"); }
 
-/* ---------- 🌿 野区捕捉管理（v25） ---------- */
-let WILD=null, WILD_SEL={};   // WILD_SEL: {rid:Set(pokedex_no)} 编辑中的名单（顺序=遭遇倾向）
+/* ---------- 🌿 野区捕捉管理（v25.1 手风琴简化版） ---------- */
+let WILD=null, WILD_SEL={}, WILD_OPEN=0;   // WILD_OPEN=当前展开区（0=全折叠）
 PR.wild = async ()=>{
   if(!WILD){
     WILD = await api("/parent/wild-manage");
     WILD_SEL = {};
-    WILD.regions.forEach(r=>{ WILD_SEL[r.id]=new Set(r.pokemon.map(p=>p.pokedex_no)); });
+    WILD.regions.forEach(r=>{ WILD_SEL[r.id]=[...r.pokemon.map(p=>p.pokedex_no)]; });
   }
-  const nameOf = no => (WILD.dex.find(d=>d.pokedex_no===no)||{}).name || "#"+no;
-  $("#app").innerHTML = `<div class="card" style="background:#f0fdf4;border:1px solid #bbf7d0">
-    <h3>🌿 区域捕捉管理</h3>
-    <div style="font-size:13px;color:#166534;line-height:1.8">每区野生池=孩子能遇到的宝可梦清单（每只只抓一次）。
-    点名字<b>加入/移出</b>本区；<b>排列顺序=遭遇先后倾向</b>（排前的先遇到）。
-    等级带自动跟随本区道馆推荐级（推荐级−9 ~ −4），无需配置。保存时自动做规则体检，不达标可强制保存。</div></div>`
-  + WILD.regions.map(r=>{
+  const nameOf = no => (WILD.dex.find(d=>d.pokedex_no===no)
+                     || (WILD.regions.flatMap(r=>r.pokemon).find(p=>p.pokedex_no===no))||{}).name || "#"+no;
+  const head = `<div class="card" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:10px 12px">
+    <b style="font-size:14px">🌿 区域捕捉管理</b>
+    <div style="font-size:12px;color:#166534;margin-top:2px">点开区域看清单：点绿色名字=移出本区；下方候选点一下=加入。等级带自动跟随道馆推荐级；全部改完底部一次保存。</div></div>`;
+  const bodies = WILD.regions.map(r=>{
     const sel = WILD_SEL[r.id];
-    const inPool = r.pokemon.map(p=>p.pokedex_no);
-    const others = new Set(); WILD.regions.forEach(o=>{ if(o.id!==r.id) o.pokemon.forEach(p=>others.add(p.pokedex_no)); });
+    const open = WILD_OPEN===r.id;
     const caughtN = (WILD.caught_stat||{})[r.id]||0;
-    return `<div class="card"><h3>区域${r.id} · ${esc(r.name)}
-      <span style="float:right;font-size:12px;color:#888">${r.gym?esc(r.gym)+" 推荐Lv"+r.recommend_level:""}｜已抓${caughtN}</span></h3>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">${inPool.map((no,i)=>
-        `<span onclick="wildTgl(${r.id},${no})" title="点移出本区" style="cursor:pointer;padding:4px 8px;border-radius:12px;background:#dcfce7;border:1px solid #86efac;font-size:13px">${i+1}. ${esc(nameOf(no))} ✕</span>`).join("")||'<small style="color:#c00">⚠️ 本区清空了（保存会被拦截）</small>'}</div>
-      <div style="font-size:12px;color:#999;margin:4px 0">可加入：</div>
-      <div style="display:flex;flex-wrap:wrap;gap:5px">${WILD.dex.filter(d=>!sel.has(d.pokedex_no)).map(d=>
-        `<span onclick="wildTgl(${r.id},${d.pokedex_no})" title="${others.has(d.pokedex_no)?'⚠️ 同时在其他区':'点加入本区'}" style="cursor:pointer;padding:3px 7px;border-radius:12px;background:#f5f5f5;border:1px solid #e5e5e5;font-size:12px;${others.has(d.pokedex_no)?'border-color:#fbbf24;background:#fffbeb':''}">${esc(d.name)}${others.has(d.pokedex_no)?" ⚠️":""}</span>`).join("")}</div>
-    </div>`;}).join("")
-  + `<div class="card"><button class="btn-p" style="width:100%" onclick="wildSave(false)">💾 保存全部区域</button></div>`;
+    const pool = r.pokemon.map(p=>p.pokedex_no);
+    const chips = sel.map(no=>
+      `<span onclick="wildTgl(${r.id},${no})" title="点移出本区" style="cursor:pointer;padding:4px 8px;border-radius:12px;background:#dcfce7;border:1px solid #86efac;font-size:13px">${pool.indexOf(no)+1||"新"}. ${esc(nameOf(no))} ✕</span>`).join(" ");
+    const cands = open ? (()=>{ const inR=new Set(sel); const cs=WILD.dex.filter(d=>!inR.has(d.pokedex_no));
+      return (cs.length?`<div style="margin:8px 0 4px"><input id="wcand_q" oninput="wildCand()" placeholder="🔍 搜候选名…" style="width:150px;padding:4px 8px;border:1px solid #ddd;border-radius:8px;font-size:12px">
+      <span style="font-size:12px;color:#999"> 可加入候选 ${cs.length} 只（无进化链·未在任何区）</span></div>`:"")+
+      `<div id="wcand" style="display:flex;flex-wrap:wrap;gap:5px">${cs.map(d=>
+        `<span onclick="wildTgl(${r.id},${d.pokedex_no})" title="点加入本区" style="cursor:pointer;padding:3px 7px;border-radius:12px;background:#f5f5f5;border:1px solid #e5e5e5;font-size:12px">${esc(d.name)}</span>`).join("")||'<small style="color:#999">候选池空（都已在各区域了，先从别的区移出）</small>'}</div>`;})() : "";
+    return `<div class="card" style="padding:10px 12px">
+      <div onclick="wildOpen(${open?0:r.id})" style="display:flex;justify-content:space-between;align-items:center;cursor:pointer">
+        <b style="font-size:14px">区域${r.id} · ${esc(r.name)} ${open?"▾":"▸"}</b>
+        <span style="font-size:12px;color:#888">${r.gym?esc(r.gym)+" Lv"+r.recommend_level:""}｜清单 ${sel.size} 只｜已抓 ${caughtN}</span></div>
+      ${open?`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${chips||'<small style="color:#c00">⚠️ 本区清空了（保存会被拦截）</small>'}</div>${cands}`:""}
+    </div>`;}).join("");
+  $("#app").innerHTML = head + bodies
+    + `<div class="card"><button class="btn-p" style="width:100%" onclick="wildSave(false)">💾 保存全部区域</button></div>`;
 };
+function wildOpen(rid){ WILD_OPEN=rid; PR.wild(); }
+function wildCand(){
+  // 候选区局部过滤（不整页重绘，保输入焦点）
+  const q=($("#wcand_q")||{}).value||""; const rid=WILD_OPEN; const sel=new Set(WILD_SEL[rid]||[]);
+  $("#wcand").innerHTML = WILD.dex.filter(d=>!sel.has(d.pokedex_no)&&d.name.includes(q.trim())).map(d=>
+    `<span onclick="wildTgl(${rid},${d.pokedex_no})" title="点加入本区" style="cursor:pointer;padding:3px 7px;border-radius:12px;background:#f5f5f5;border:1px solid #e5e5e5;font-size:12px">${esc(d.name)}</span>`).join("")
+    ||'<small style="color:#999">没有匹配的候选</small>';
+}
 function wildTgl(rid, no){
   const s = WILD_SEL[rid];
-  if(s.has(no)) s.delete(no); else s.add(no);
-  // 同名怪跨区唯一：加入本区时从其他区移除
-  if(s.has(no)) Object.keys(WILD_SEL).forEach(k=>{ if(+k!==rid) WILD_SEL[k].delete(no); });
-  PR.wild.refresh();
+  if(s.includes(no)) WILD_SEL[rid]=s.filter(x=>x!==no);
+  else { s.push(no);
+    // 跨区唯一：加入本区时从其他区移除
+    Object.keys(WILD_SEL).forEach(k=>{ if(+k!==rid) WILD_SEL[k]=WILD_SEL[k].filter(x=>x!==no); }); }
+  PR.wild();
 }
-PR.wild.refresh = ()=>PR.wild();
 async function wildSave(force){
-  const regions = {}; Object.keys(WILD_SEL).forEach(k=>{ regions[k]=[...WILD_SEL[k]]; });
+  const regions = {}; Object.keys(WILD_SEL).forEach(k=>{ regions[k]=WILD_SEL[k]; });
   const r = await api("/parent/wild-manage/save",{method:"POST",body:{regions, force:!!force}});
   if(!r.saved){
     if(confirm("⚠️ 规则体检发现问题：\n\n"+r.warnings.join("\n")+"\n\n仍要强制保存吗？"))
       return wildSave(true);
     return;
   }
-  toast("已保存（"+r.rows+" 条落库）"+(r.warnings.length?"，带警告":"" )); 
+  toast("已保存（"+r.rows+" 条落库）"+(r.warnings.length?"，带警告":""));
   WILD=null; PR.wild();
 }
 
