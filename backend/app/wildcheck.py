@@ -30,6 +30,25 @@ def check_regions(specs):
     fr = {r["from_no"] for r in db.q("SELECT DISTINCT from_no FROM pkm_evolution")}
     to = {r["to_no"] for r in db.q("SELECT DISTINCT to_no FROM pkm_evolution")}
     ends = to - fr
+    # v25.1d 进化链重叠检测（同区/跨区共用）：a 是 b 的祖先（含跨级）
+    fwd_map = {}
+    for e in db.q("SELECT from_no, to_no FROM pkm_evolution"):
+        fwd_map.setdefault(e["from_no"], []).append(e["to_no"])
+
+    def _desc(n):
+        out, stack = set(), [n]
+        while stack:
+            x = stack.pop()
+            for t in fwd_map.get(x, ()):
+                if t not in out:
+                    out.add(t); stack.append(t)
+        return out
+
+    def _chain_warn(members, where):
+        warn.extend(
+            f"{where}：{names.get(a, a)} 与 {names.get(b, b)} 同处一条进化链"
+            f"（抓到前身进化后就是后身，清单会重复计数，建议只保留其一）"
+            for a in sorted(members) for b in sorted(members) if a != b and b in _desc(a))
 
     def mult(atk, defends):
         m = 1.0
@@ -37,7 +56,20 @@ def check_regions(specs):
             m *= eff.get((atk, d), 1.0)
         return m
 
+    # 跨区同链（v25.1d）：前身与后身分置两区，抓前身进化后"占掉"后身条目
+    all_rid = {}
+    for reg, pids in specs.items():
+        for pid in pids:
+            all_rid.setdefault(pid, set()).add(reg)
+    for a, rids_a in sorted(all_rid.items()):
+        for b in _desc(a):
+            if b in all_rid and not (all_rid[b] & rids_a):
+                warn.append(f"跨区：{names.get(a, a)}(区{''.join(map(str, sorted(rids_a)))}) 与 "
+                            f"{names.get(b, b)}(区{''.join(map(str, sorted(all_rid[b])))}) 同处一条进化链"
+                            f"（前身进化后就是后身，建议只保留其一）")
+
     for reg, pids in sorted(specs.items()):
+        _chain_warn(pids, f"区{reg}")
         for pid in pids:
             if pid in WILD_EXCLUDE:
                 warn.append(f"区{reg}：{names.get(pid, pid)} 在野生排除名单（开档礼赠专属）")

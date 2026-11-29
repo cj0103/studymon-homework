@@ -68,9 +68,26 @@ def _caught_effective(sid, region_id, pool_nos, bag_lines=None):
     for no in pool_nos:
         if no in eff:
             continue
-        kin = {no} | closure(no, evo_to) | closure(no, evo_from)
-        if (kin & caught) or (kin & bag_lines):
-            eff.add(no)                           # ①清单记录 或 ②袋中现值（含双向亲缘）
+        desc, anc = closure(no, evo_to), closure(no, evo_from)
+        # (a) 自身或后代在袋：可靠信号（该种确实捕获过），无记录也认
+        if ({no} | desc) & bag_lines:
+            eff.add(no)
+            continue
+        # (b) 祖先不在袋 → "抓 X 后已进化成 no"的转化证据（进化=替换，祖先消失、
+        # no 在袋；若 no 不在袋则本轮已跳过）。祖先仍在袋里不构成转化证据
+        # （v25.1d：同区腕力/豪力双配，袋里躺着腕力≠豪力已捕）。
+        # 记录归属细分（跨区双配防串档）：
+        #  · 转化链的首捕记录**包含本区** → 抓后在本区进化，算已捕；
+        #  · 记录**全在其他区** → 他区抓的怪（如走路草@1 进化成臭臭花，区3 的
+        #    臭臭花条目仍未捕——配置者刻意分置，区3 仍需抓一只）；
+        #  · 祖先完全无记录（v25 上线前赠礼/人造入袋）→ 无法定区，保守算已捕。
+        for x in anc - bag_lines:
+            rec_rids = {r["region_id"] for r in db.q(
+                "SELECT region_id FROM region_caught WHERE student_id=%s AND pokedex_no=%s",
+                (sid, x))}
+            if not rec_rids or region_id in rec_rids:
+                eff.add(no)
+                break
     return eff, pool
 
 
