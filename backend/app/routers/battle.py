@@ -374,9 +374,29 @@ def availability(tok=Depends(kid_auth)):
         "SELECT region_id, MIN(min_level) lo, MAX(max_level) hi "
         "FROM region_wild_pokemon GROUP BY region_id")}
     # v25 清单制：每区已抓数/总数（图鉴打勾 + 糖果田标记）
-    caught_rows = db.q("SELECT region_id, COUNT(*) n FROM region_caught "
-                       "WHERE student_id=%s GROUP BY region_id", (stu["id"],))
-    got = {r["region_id"]: r["n"] for r in caught_rows}
+    # v25.1 口径修正：抓到后进化→背包落库的是进化后编号，原始种记录会"漏勾"。
+    # 按进化链回溯：原始种已抓，或其任一进化形态在孩子背包里 → 算已抓。
+    # （注意：遭遇池 _uncaught_pool 仍按原始编号过滤，进化后的怪不会再刷出，行为不变）
+    evo_to = {}
+    for e in db.q("SELECT from_no, to_no FROM pkm_evolution"):
+        evo_to.setdefault(e["from_no"], []).append(e["to_no"])
+
+    def _descendants(n):
+        out, stack = set(), [n]
+        while stack:
+            x = stack.pop()
+            for t in evo_to.get(x, ()):
+                if t not in out:
+                    out.add(t); stack.append(t)
+        return out
+
+    bag_lines = {r["pokedex_no"] for r in db.q(
+        "SELECT DISTINCT pokedex_no FROM trainer_pokemon WHERE student_id=%s", (stu["id"],))}
+    got = {}
+    for r in db.q("SELECT region_id, pokedex_no FROM region_caught WHERE student_id=%s", (stu["id"],)):
+        eff = {r["pokedex_no"]} | _descendants(r["pokedex_no"])
+        if eff & bag_lines:
+            got[r["region_id"]] = got.get(r["region_id"], 0) + 1
     total_rows = db.q("SELECT region_id, COUNT(DISTINCT pokedex_no) n FROM region_wild_pokemon "
                       "GROUP BY region_id")
     tot = {r["region_id"]: r["n"] for r in total_rows}
