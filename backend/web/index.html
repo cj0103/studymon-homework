@@ -455,9 +455,12 @@ const stBadgeHtml = st => st?` <span class="stbadge st-${st.ailment}" title="${A
 
 /* --- 台面与面板 --- */
 function unitShell(side,u){
-  const imsrc = side==="foe" ? `gen1-red-blue/${u.pokedex_no}.png` : `gen1-red-blue-back/${u.pokedex_no}.png`;
+  // v26：gen4 心金/魂银像素战斗精灵（增强显示效果）；素材缺失时 onerror 回退 gen1 红蓝，双保险
+  const imsrc = side==="foe" ? `heartgold-soulsilver/${u.pokedex_no}.png` : `heartgold-soulsilver-back/${u.pokedex_no}.png`;
+  const fbsrc = side==="foe" ? `gen1-red-blue/${u.pokedex_no}.png` : `gen1-red-blue-back/${u.pokedex_no}.png`;
+  const fb = `this.onerror=null;this.src="/static/artwork/${fbsrc}"`;
   return `<div class="unitrow">
-    <div class="artwrap" id="art-${side}"><img id="img-${side}" src="/static/artwork/${imsrc}" onerror="this.style.opacity=.15"></div>
+    <div class="artwrap" id="art-${side}"><img id="img-${side}" src="/static/artwork/${imsrc}" onerror="${fb}"></div>
     <div class="plate" id="plate-${side}"></div></div>`;
 }
 function renderArena(){
@@ -490,11 +493,33 @@ function paintUnit(side,u){
 function renderMoves(){
   const m=BS.my[BS.my_idx||0]||BS.my.find(x=>x.hp>0)||BS.my[0];
   const rateOf = mid => { const e=(BS.moves_effect||[]).find(x=>x.id===mid); return e?e.rate:null; };
+  const st = m && m.status ? m.status.ailment : null;
+  const canWait = ["poison","para","sleep","freeze","confuse"].includes(st);
   $("#mvrow").innerHTML = `${(m.moves||[]).map(mv=>{const pp=m.pp?m.pp[mv.id]:null,out=pp===0;
     return `<button class="btn-g" style="margin:3px${out?";opacity:.35":""}" ${out?"disabled":""} onclick="useSkill(${mv.id})">${esc(mv.skill_name)}${effMark(mv.power>0?rateOf(mv.id):null)}${mv.priority>0?'<small style="color:#c9a227">⚡先制</small>':""}<small style="color:#888">${mv.power>0?" 威力"+mv.power+"·命中"+(mv.accuracy||100)+"%":" 变化"}${mv.ailment&&mv.ailment_chance? "·"+(AIL_CN[mv.ailment]||mv.ailment)+(mv.ailment_chance<100? " "+mv.ailment_chance+"%":""):""}${pp!=null? "·PP"+"●".repeat(Math.min(pp,8))+"○".repeat(Math.max(0,Math.min(8,(mv.max_pp||8)-pp)))+(pp===0?"(用完了)":""):""}</small></button>`}).join("")}
     ${BS.kindWild?`<button class="btn-b" style="margin:3px" onclick="tryCatch()">🔴 丢精灵球</button>`:""}
+    <button class="btn-g" style="margin:3px;${canWait?"":"opacity:.35"}" title="${canWait?"本回合不出招，休息一回合":"只有中毒/麻痹/睡眠/冰冻/混乱时可以待机"}" onclick="waitTurn()">💤 待机</button>
+    <button class="btn-g" style="margin:3px" onclick="openSwitch()">🔁 换人</button>
     <button class="btn-g" style="margin:3px" onclick="flee()">逃跑</button>`;
 }
+/* --- v26：换人面板 / 待机 --- */
+function openSwitch(){
+  if(PLAYING) return;
+  const m=BS.my[BS.my_idx||0];
+  const list=(BS.my||[]).map((x,i)=>{
+    if(i===(BS.my_idx||0)) return "";
+    const dead=x.hp<=0;
+    return `<button class="btn-g" style="margin:3px;${dead?"opacity:.35":""}" ${dead?"disabled":""} onclick="doSwitch(${i})">
+      ${esc(x.name)} Lv${x.level} <small style="color:#888">HP ${Math.max(0,x.hp)}/${x.stats.hp}</small></button>`;
+  }).join("");
+  $("#mvrow").innerHTML = `<div style="font-size:13px;color:#666;margin-bottom:4px">换谁上场？（换下者的攻防状态会保留到本场战斗结束）</div>${list||"<small>没有可换的宝可梦</small>"}<button class="btn-g" style="margin:6px 3px 0" onclick="renderMoves()">取消</button>`;
+}
+async function doSwitch(i){ if(PLAYING) return; PLAYING=true;
+  try{ const r=await api("/child/battle/act",{method:"POST",body:{action:"switch",target_idx:i}}); afterAct(r); }
+  finally{ if(PLAYING && !BS){ PLAYING=false; } } }
+async function waitTurn(){ if(PLAYING) return; PLAYING=true;
+  try{ const r=await api("/child/battle/act",{method:"POST",body:{action:"wait"}}); afterAct(r); }
+  finally{ if(PLAYING && !BS){ PLAYING=false; } } }
 
 /* --- 逐回合演出：0.8s/条，文字旁白与血条/飘字动画同拍 --- */
 let PLAYING=false, LOGOPEN=true;

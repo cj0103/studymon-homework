@@ -10,6 +10,10 @@ v5b：PP 体力系统——每招每场限用 max_pp 次（skill_base 按威力�
 v25：图鉴清单制——每区每怪首捕成功后永久退出该区野生池（region_caught）；
      全区收齐后进该区=糖果田：遭遇该区已抓怪轮转，捕捉必得糖果（档位=区映射）；
      重复捕捉经验包（v10）停用，价值由糖果承接（规则不叠加，避免双重奖励）。
+v26：战斗中换人（action=switch，主动轮换：换下者身上攻/防增减益与异常状态
+     自动跟随该只、保留到本场战斗结束，换上场者 PP 回满；对方趁机反击一次）；
+     待机（action=wait，仅自身处于负面状态时可用——中毒/麻痹/睡眠/冰冻/混乱，
+     本回合不出招、让对方先打）；战斗精灵图换 gen4 黑白像素风（前端实现）。
 """
 import datetime as dt
 import json
@@ -113,6 +117,10 @@ EFFECT_CN = {"atk_up": "攻击提升了！", "def_up": "防御提升了！",
 # 一场战斗内有效，战斗结束随会话销毁；换人异常保留（与原作一致）。
 AILMENT_CN = {"poison": "中毒", "para": "麻痹", "sleep": "睡眠",
               "burn": "烧伤", "freeze": "冰冻", "confuse": "混乱"}
+# v26 待机（wait）判定：仅自身处于负面状态时允许不出招——
+#   中毒（毒伤持续）、麻痹/睡眠/冰冻（可能不能行动，出招可能白白浪费）、混乱（防自伤）。
+#   烧伤只是威力减半、仍值得出手，不算负面状态，不能待机。
+NEGATIVE_AILMENTS = {"poison", "para", "sleep", "freeze", "confuse"}
 # 属性免疫表（Gen1 简化）：地/岩/钢免疫中毒（毒系自身可被其他属性毒，此处与原作一致仅排除地岩钢）
 IMMUNE = {"poison": {"地面", "岩石", "钢"}, "para": set(), "sleep": set(),
           "burn": {"火"}, "freeze": {"冰"}, "confuse": set()}
@@ -527,6 +535,15 @@ def wild_battle(body: dict | None = None, tok=Depends(kid_auth)):
                     "msg": "本区宝可梦已全部收齐！继续捕捉将获得糖果",
                     "catch_left": left, "catch_limit": limit}
         candy = itemsmod.roll_candy(hunt)
+        # v25 糖果田：全区收齐后仍可遇怪（该区已抓怪轮转），捕捉必得糖果
+        # 从已捕集合中轮转选择（_caught_effective 返回的 eff 集合）
+        eff, _ = _caught_effective(sid, hunt, None)
+        if not eff:
+            raise HTTPException(400, "糖果田异常：没有可轮转的已捕宝可梦")
+        no = random.choice(sorted(eff))
+        # 从 region_wild_pokemon 中取该怪的等级带信息
+        pick = db.q("SELECT * FROM region_wild_pokemon WHERE region_id=%s AND pokedex_no=%s",
+                    (hunt, no))[0]
     else:
         # v11/v17 原逻辑（权重+未收录加权）仅在未收齐时生效；清单制下权重=未抓怪间的出现倾向
         from .. import dexline
@@ -535,7 +552,7 @@ def wild_battle(body: dict | None = None, tok=Depends(kid_auth)):
                                         db.cfg("new_pokemon_weight_mult", "5", int)) for p in uncaught]
         pick = random.choices(uncaught, weights=weights)[0]
         candy = None
-    no = pick["pokedex_no"]
+        no = pick["pokedex_no"]
     # v6：不再动态跟随队伍等级，直接在本怪静态带 [min,max] 内均匀随机
     lv = random.randint(pick["min_level"], min(pick["max_level"], 50))
     pb = db.q("SELECT * FROM pokemon_base WHERE pokedex_no=%s", (no,))[0]
@@ -666,6 +683,9 @@ def act(body: dict, tok=Depends(kid_auth)):
             SESSIONS.pop(sid, None)
             return {"result": "catch", "pokedex_no": no, **out_extra}
         return _battle_payload(sess, msg="精灵球弹开了！", messages=["精灵球弹开了！"])
+    # v26：换人/待机（对方趁隙反击一次；换下者增减益随会话保留、换上场者 PP 回满）
+    if action in ("switch", "wait"):
+        return _v26_passive(sess, sid, action, body)
     # attack —— v5a 三段式回合：双方选招 → 定序 → 按序执行（被击杀者失去行动）
     my = sess["my"][sess.get("my_idx", 0)]
     foe = sess["foe"][sess.get("foe_idx", 0)]
@@ -747,6 +767,103 @@ def act(body: dict, tok=Depends(kid_auth)):
         out = _battle_payload(sess, result=result, messages=msgs, badge=badge, gift=gift)
         if result == "catch":
             out["pokedex_no"] = sess["foe"][0]["pokedex_no"]
+        SESSIONS.pop(sid, None)
+        return out
+    return _battle_payload(sess, result=result, messages=msgs, badge=badge, gift=gift)
+
+def _v26_passive(sess, sid, action, body):
+    """v26 非攻击行动：换人（switch）/ 待机（wait）——我方不出招，对方趁机反击一次。
+
+    换人：换下者的攻/防增减益（sess["buffs"] 按 ref 索引）与异常状态（unit["status"]）
+      都"长"在该只身上，随会话保留到本场战斗结束——换回来后原样恢复；
+      换上场者 PP 回满（v5b 同口径）；倒下后被动换人同规则（_my_faint 内）。
+    待机：仅自身处于负面状态（NEGATIVE_AILMENTS）时可用——中毒毒伤/麻痹冰冻可能
+      不能行动/睡眠/混乱自伤，本回合不出招是合理选择；无异常则拒绝（400）。
+    对方反击：按原出手定序（_first_order）判定先后——若我方本回合可能出手
+      （先手或非阻塞异常），对方先打；我方确定被阻塞（睡眠/冰冻/麻痹判定）时
+      对方后打（对方仍可能中毒毒发/被先手判定抢跑，全部按现有结算链走）。
+    待机消耗 PP 吗？不——待机不是招式，不扣任何 PP。
+    """
+    my = sess["my"][sess.get("my_idx", 0)]
+    foe = sess["foe"][sess.get("foe_idx", 0)]
+    msgs = []
+    result, badge, gift = "continue", None, None
+
+    def _my_faint():
+        nonlocal result
+        if sess.get("my_idx", 0) + 1 < len(sess["my"]):
+            sess["my_idx"] = sess.get("my_idx", 0) + 1
+            nxt = sess["my"][sess["my_idx"]]
+            nxt["pp"] = {m["id"]: int(m.get("max_pp") or 8) for m in nxt["moves"]}
+            msgs.append(f"上吧，{nxt['name']}！")
+        else:
+            result = "lose"
+
+    def _foe_down():
+        nonlocal result, badge, gift
+        msgs.append(f"对方的 {foe['name']} 倒下了！")
+        result, badge, gift = _on_foe_down(sess)
+        if gift:
+            msgs.append(f"🎁 道馆礼物到手：{gift['name']} 加入了你的队伍（封印中）！")
+        return result != "continue"
+
+    if action == "switch":
+        try:
+            idx = int(body.get("target_idx"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "换人参数不正确")
+        if not 0 <= idx < len(sess["my"]):
+            raise HTTPException(400, "队伍里没有这只宝可梦")
+        if idx == sess.get("my_idx", 0):
+            raise HTTPException(400, "它正在场上战斗呢")
+        if sess["my"][idx]["hp"] <= 0:
+            raise HTTPException(400, f"{sess['my'][idx]['name']} 已经倒下了，换不了")
+        # 换下者不扣 PP（本回合没出手）；增减益/异常留在它身上（buffs 按 ref、status 按 unit）
+        sess["my_idx"] = idx
+        new = sess["my"][idx]
+        if "pp" not in new:
+            _init_pp(sess["my"])
+        new["pp"] = {m["id"]: int(m.get("max_pp") or 8) for m in new["moves"]}
+        msgs.append(f"回来吧，{my['name']}！（攻防状态已记录）")
+        msgs.append(f"上吧，{new['name']}！")
+    else:  # wait
+        st = _status(my)
+        if not (st and st["ailment"] in NEGATIVE_AILMENTS):
+            raise HTTPException(400, "现在状态良好，不需要待机——只有中毒/麻痹/睡眠/冰冻/混乱时可以休息一回合")
+        msgs.append(f"{my['name']} 待机休息，这回合不出招。")
+
+    # 对方行动步：毒结算→倒下判定→异常阻塞→攻击→我方倒下换人/败北
+    def _foe_step():
+        nonlocal result
+        _poison_tick(foe, msgs, foe_side=True)
+        if foe["hp"] <= 0:
+            _foe_down()
+            return
+        if my["hp"] > 0 and _can_act(foe, msgs, foe_side=True):
+            fm = _foe_move_pick(foe)
+            _attack_step(foe, my, fm, sess, False, msgs)
+        if my["hp"] <= 0:
+            msgs.append(f"你的 {my['name']} 倒下了！")
+            _my_faint()
+
+    if action == "wait" and _status(my) and _status(my)["ailment"] in NEGATIVE_AILMENTS:
+        # 我方处于负面状态（中毒毒伤/睡眠/冰冻/麻痹/混乱）：先结算我方回合
+        # （毒伤、倒下判定、阻塞播报），再走对方行动——与攻击回合同序，孩子视角一致
+        _poison_tick(my, msgs)
+        if my["hp"] <= 0:
+            msgs.append(f"你的 {my['name']} 因中毒倒下！")
+            _my_faint()
+        elif result == "continue":
+            woke = _can_act(my, msgs)   # 阻塞播报/解冻醒来（醒来也不补出招：待机即不出招）
+            if woke:
+                msgs.append(f"{my['name']} 状态已恢复，可以出招了！")
+            if result == "continue" and my["hp"] > 0:
+                _foe_step()             # 醒或阻塞都照常走对方行动（对方可能中毒毒发）
+    else:
+        _foe_step()
+
+    if result in ("win", "lose", "catch"):
+        out = _battle_payload(sess, result=result, messages=msgs, badge=badge, gift=gift)
         SESSIONS.pop(sid, None)
         return out
     return _battle_payload(sess, result=result, messages=msgs, badge=badge, gift=gift)

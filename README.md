@@ -117,7 +117,7 @@ PKM_DB_ENGINE=sqlite python -m uvicorn app.main:app --port 8300
 
 仓库提供**全部代码 + 玩法口径脚本**，因版权原因不含图片与上游数据。新使用者补齐后一键起服务，完整指引见 **[ASSETS_GUIDE.md](ASSETS_GUIDE.md)**，最短路径三步：
 
-1. **图片**：`assets/artwork/` 下按编号 `1-151` 放入三套 PNG（立绘 `official/`、战斗精灵正面 `gen1-red-blue/`、背面 `gen1-red-blue-back/`，PokeAPI sprites 镜像可批量下载），缩略图跑 `python backend/make_thumbs.py` 生成；缺失自动隐藏占位、不影响玩法。叫声/BGM 当前版本未使用，无需准备
+1. **图片**：`assets/artwork/` 下按编号 `1-151` 放入 PNG（立绘 `official/`、战斗精灵正面 `heartgold-soulsilver/`、背面 `heartgold-soulsilver-back/`，v26 起默认使用 gen4 心金/魂银像素风；旧版 `gen1-red-blue/` 作为回退素材保留）。PokeAPI sprites 镜像可批量下载，缩略图跑 `python backend/make_thumbs.py` 生成；缺失自动隐藏占位、不影响玩法。叫声/BGM 当前版本未使用，无需准备
 2. **数据**：下载 veekun/pokedex 的 CSV 导出（MIT）放入 `assets/veekun-csv/`，在 `backend/` 按 ASSETS_GUIDE 第 4 节跑六步流水线，自动产出 `assets/out/` 十张静态表 SQL——**无需手写任何数值**（学习表口径、区域/道馆剧情、进化折算等项目原创规则已内置在仓库脚本里）
 3. **启动**：`python app/init_db.py` 一键建库导数据，起服务后 `python _smoke_all.py` 应输出 ALL PASSED
 
@@ -178,6 +178,7 @@ python smoke_test.py     # 仅端到端冒烟：登录→组队→打卡→审�
 | v25 | 图鉴清单制捕捉（每区每怪只抓一次；全区收齐=糖果田，确认制捕捉必得糖果）+ 道具系统（等级/属性糖果 S+1/M+2/L+3/XL+5，档位=地区甲映射）+ 徽章经验加成（每枚+20% 日经验基数与封顶，可叠加）+ 孩子端道具页（徽章栏+糖果仓库角标）+ 家长端野区捕捉管理页（物种增删换，等级带自动锚定道馆推荐级，保存跑同源规则体检、可强制）。详见下方"v25 系列设计详解" |
 | v25.1 | 家长野区管理页简化：手风琴折叠（一屏 8 区）+ 候选池三重过滤（已配置区/进化链全环节/赠礼神兽/排除怪）+ 候选搜索框；糖果田确认对话（返回=不落场不扣额度，确认= lottery 糖果） |
 | v25.1c/d | 清单"已捕"口径统一（`battle._caught_effective` 唯一函数，四出口=投影）+ 链上双配防串档（祖先转化判定按首捕记录归属分区）+ 野生池规则新增进化链重叠警告（同区/跨区，黄字可强制）+ 修首捕防御误吞糖果田怪（不发糖）。口径详解见"捕捉谱系"节末 |
+| v26 | 战斗中换人（`action=switch`：换下者增减益与异常状态自动跟随到本场结束，换上场者 PP 回满，对方趁机反击一次）+ 待机（`action=wait`：仅自身处于负面状态时可用，本回合不出招）+ 战斗精灵图换 gen4 心金/魂银像素风（前端 `heartgold-soulsilver{,-back}/`，缺失回退 gen1 红蓝） |
 
 ### v25 系列设计详解（第二地区开工前必读）
 
