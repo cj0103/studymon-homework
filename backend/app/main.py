@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse
 from .config import STATIC_DIR, ASSETS_DIR
-from .routers import account, checkin, pokemon, battle, items, wildmanage
+from .routers import account, checkin, pokemon, battle, items, wildmanage, tm
 
 class NoCacheStatic(StaticFiles):
     """开发期禁用缓存，避免前端改动被旧缓存挡住"""
@@ -24,6 +24,7 @@ app.include_router(pokemon.router, prefix="/api")
 app.include_router(battle.router, prefix="/api")
 app.include_router(items.router, prefix="/api")
 app.include_router(wildmanage.router, prefix="/api")
+app.include_router(tm.router, prefix="/api")
 
 # 静态素材：/static/artwork/... /static/audio/... → assets/
 if os.path.isdir(ASSETS_DIR):

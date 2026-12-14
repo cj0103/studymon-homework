@@ -10,10 +10,10 @@
 效果映射（本引擎语义，skill_base.effect_type / ailment / ailment_chance）：
 - 攻击招 effect_type=None；附加异常走 ailment(para/sleep/freeze/burn/poison/confuse/tri)+概率
 - 变化招：status_* 施加异常 / atk_up / def_up / atk_down / def_down(作用于对敌) / heal / drain / ohko
-- 档位：±1→×1.5/×0.7，±2及以上→×2/×0.5；特攻=攻击、特防=防御；
+- 档位：±1→×2/×0.5，±2及以上→×3/×0.33；特攻=攻击、特防=防御；
   自身速度↑→def_up 代偿；降敌命中→对敌 def_down 代偿
 - 一击必杀（地裂/角钻/断头钳）孩子友好化：命中打至对手剩1HP，命中强设30
-- 睡觉/生蛋/再生化 → 回50%；光墙/反射壁 → def_up×1.5；闪光降命中→对敌def_down×0.7
+- 睡觉/生蛋/再生化 → 回50%；光墙/反射壁 → def_up×2；闪光降命中→对敌def_down×0.5
 - 固定/随机伤害招 → 归一化为普通威力（引擎不做固定伤害机制）
 
 学习表规则：
@@ -37,11 +37,7 @@ VEEKUN = os.environ.get("PKM_VEEKUN",
 DBFILE = os.environ.get("PKM_SQLITE_FILE",
     os.path.abspath(os.path.join(os.path.dirname(__file__), "pkm.sqlite3")))
 GEN1_VG = {"1", "2", "3"}
-STEP = int(os.environ.get("PKM_SKILL_STEP", "3"))
-INIT = int(os.environ.get("PKM_SKILL_INIT", "2"))
-MIN_TOTAL = 10
-TM_CAP = int(os.environ.get("PKM_TM_CAP", "6"))   # 每只 TM 上限：本属性→一般→其余 排序截断
-                                                  # （全收 15~22 会让学习池爆炸且塞满跨属性招，观感出戏）
+# v28: 移除 TM/HM 支持，学习表只含原作升级招；STEP/INIT/MIN_TOTAL/TM_CAP 不再使用
 
 TYPE_ID2CN = {"1":"一般","2":"格斗","3":"飞行","4":"毒","5":"地面","6":"岩石",
               "7":"虫","8":"幽灵","9":"钢","10":"火","11":"水","12":"草",
@@ -51,8 +47,8 @@ AIL_CN = {"1":"para","2":"sleep","3":"freeze","4":"burn","5":"poison","6":"confu
 STAT_MAP_UP   = {"2":"atk_up","3":"def_up","4":"atk_up","5":"def_up","6":"def_up","7":"atk_up"}
 STAT_MAP_DOWN = {"2":"atk_down","3":"def_down","4":"atk_down","5":"def_down",
                  "6":"atk_down","7":"def_down","8":"def_down"}
-MULT_UP   = {1: 1.5, 2: 2.0}
-MULT_DOWN = {-1: 0.7, -2: 0.5}
+MULT_UP   = {1: 2.0, 2: 3.0}
+MULT_DOWN = {-1: 0.5, -2: 0.33}
 
 # ---- 剔除名单（机制在本引擎不可做/不值得做；均经 Gen1 identifier 核对）----
 EXCLUDE_IDENTS = {
@@ -84,9 +80,9 @@ SIMPLIFY = {
     "rest":         {"effect_type": "heal", "effect_value": 0.5},
     "soft-boiled":  {"effect_type": "heal", "effect_value": 0.5},
     "recover":      {"effect_type": "heal", "effect_value": 0.5},
-    "light-screen": {"effect_type": "def_up", "effect_value": 1.5},
-    "reflect":      {"effect_type": "def_up", "effect_value": 1.5},
-    "flash":        {"effect_type": "def_down", "effect_value": 0.7},   # 降命中→对敌防降代偿
+    "light-screen": {"effect_type": "def_up", "effect_value": 2.0},
+    "reflect":      {"effect_type": "def_up", "effect_value": 2.0},
+    "flash":        {"effect_type": "def_down", "effect_value": 0.5},   # 降命中→对敌防降代偿
 }
 
 
@@ -130,12 +126,12 @@ def classify(mv, mm, stat_changes):
             for sid, ch in stat_changes:
                 if ch > 0 and sid in STAT_MAP_UP:
                     out["effect_type"] = STAT_MAP_UP[sid]
-                    out["effect_value"] = MULT_UP.get(min(ch, 2), 1.5); done = True; break
+                    out["effect_value"] = MULT_UP.get(min(ch, 2), 2.0); done = True; break
                 if ch < 0 and sid in STAT_MAP_DOWN:
                     out["effect_type"] = STAT_MAP_DOWN[sid]
-                    out["effect_value"] = MULT_DOWN.get(max(ch, -2), 0.7); done = True; break
+                    out["effect_value"] = MULT_DOWN.get(max(ch, -2), 0.5); done = True; break
             if not done:
-                out["effect_type"] = "def_up"; out["effect_value"] = 1.5   # 变圆/缩壳类兜底
+                out["effect_type"] = "def_up"; out["effect_value"] = 2.0   # 变圆/缩壳类兜底
         elif cat == "3":
             out["effect_type"] = "heal"; out["effect_value"] = 0.5
         else:
@@ -150,12 +146,12 @@ def classify(mv, mm, stat_changes):
             for sid, ch in stat_changes:
                 if ch < 0 and sid in STAT_MAP_DOWN:
                     out["effect_type"] = STAT_MAP_DOWN[sid]
-                    out["effect_value"] = MULT_DOWN.get(max(ch, -2), 0.7); break
+                    out["effect_value"] = MULT_DOWN.get(max(ch, -2), 0.5); break
         elif cat == "7":
             for sid, ch in stat_changes:
                 if ch > 0 and sid in STAT_MAP_UP:
                     out["effect_type"] = STAT_MAP_UP[sid]
-                    out["effect_value"] = MULT_UP.get(min(ch, 2), 1.5); break
+                    out["effect_value"] = MULT_UP.get(min(ch, 2), 2.0); break
         elif cat == "8":
             out["effect_type"] = "drain"
             out["effect_value"] = (int(mm["drain"] or 0) or 50) / 100.0
@@ -166,54 +162,21 @@ def classify(mv, mm, stat_changes):
 
 
 def rhythm_of(pool, skills, lv_map, own_set):
-    """原作等级驱动的节奏：
-    pool: [mid...]；lv_map: {mid: 原作升级等级 或 None(TM/借招)}；own_set: 专属升级招
-    → {mid: 学习等级}。前 INIT 个 Lv1；其后按段位单调分配、尽量贴近原作段位，封顶 Lv50。
-    规则：排序键 = (段位, 非专属优先靠后, 名)；分配时 lv = max(上一招+1, min(段位, 保底节奏))
-    ——段位靠前（原作早学）的招不会被推后，段位稀疏处自然留白。
+    """原作等级直接驱动（v28：已移除 TM/HM 支持）：
+    pool: [mid...]；lv_map: {mid: 原作升级等级}
+    → {mid: 学习等级}。直接用原作等级，钳制到 1~45。
     """
     n = len(pool)
-    if n <= INIT:
-        return {m: 1 for m in pool}
+    if n == 0:
+        return {}
+    if n == 1:
+        return {pool[0]: 1}
 
-    def seg(m):                                   # 排序段位
-        lv = lv_map.get(m)
-        if lv is not None:
-            return min(50, max(1, lv))
-        return 10**6                              # TM/借招：原样排最后（保底节奏兜底，避免威力换算把大招压到 Lv28）
-
-    order = sorted(pool, key=lambda m: (seg(m), 0 if m in own_set else 1, skills[m]["skill_name"]))
-    assign = {}
-    last = 1
-    for i, m in enumerate(order):
-        if i < INIT:
-            lv = 1
-        else:
-            floor_lv = 1 + STEP * (i - INIT + 1)  # 保底节奏上限（防全挤低段）
-            target = seg(m)
-            lv = min(50, max(last + 1, min(target, floor_lv)))
-        assign[m] = lv
-        last = lv
-    return assign
+    CAP = 45  # 等级上限
+    return {m: min(CAP, max(1, lv_map.get(m, 1))) for m in pool}
 
 
-# 进化家族（Gen1 关都，兜底借招用）
-FAM_LIST = [
-    (1,2,3),(4,5,6),(7,8,9),(10,11,12),(13,14,15),(16,17,18),(19,20),(21,22),
-    (23,24),(25,26),(27,28),(29,30,31),(32,33),(34,),(35,36),(37,38),(39,40),
-    (41,42),(43,44,45),(46,47),(48,49),(50,51),(52,53),(54,55),(56,57),(58,59),
-    (60,61,62),(63,64,65),(66,67,68),(69,70),(71,),(72,73),(74,75,76),(77,78),
-    (79,80),(81,82),(83,),(84,85),(86,87),(88,89),(90,91),(92,93,94),(95,),
-    (96,97),(98,99),(100,101),(102,103),(104,105),(106,),(107,),(108,),
-    (109,110),(111,112),(113,),(114,115),(116,117,118),(119,),(120,121),
-    (122,),(123,),(124,),(125,),(126,),(127,),(128,),(129,130),(131,),
-    (132,),(133,134,135,136),(137,),(138,139),(140,141),(142,),(143,),
-    (144,),(145,),(146,),(147,148,149),(150,),(151,),
-]
-FAM = {}
-for fam in FAM_LIST:
-    for n in fam:
-        FAM[n] = fam
+# v28: 家族借招已移除，FAM_LIST/FAM 不再使用
 
 
 def _reconcile_trainers(conn, name2id, new_skills, zh):
@@ -281,9 +244,8 @@ def build(apply=False, verbose=True):
             "ailment_chance": cls.get("ailment_chance") or 0,
         }
 
-    # ========== 2. 学习表 ==========
+    # ========== 2. 学习表（v28：只用原作升级招，TM/HM 后续通过学习器实现） ==========
     learn = defaultdict(dict)          # no -> {mid: 原作等级}
-    tms = defaultdict(set)             # no -> {mid}
     for r in pkmoves:
         vg = r["version_group_id"]
         if vg not in GEN1_VG:
@@ -294,93 +256,29 @@ def build(apply=False, verbose=True):
         mid = int(r["move_id"])
         if mid not in new_skills:
             continue
-        if r["pokemon_move_method_id"] == "1":
+        if r["pokemon_move_method_id"] == "1":    # 只取升级学习
             if int(r["level"] or 0) > 0:
                 cur = learn[no].get(mid)
                 if vg == "1":
                     learn[no][mid] = int(r["level"])
                 elif cur is None:
                     learn[no][mid] = int(r["level"])
-        elif r["pokemon_move_method_id"] == "4":
-            # TM 池只认红/蓝(vg1/2)——yellow(vg3) 的 method=4 大量是 Gen2 新 TM，会污染
-            if vg in ("1", "2"):
-                tms[no].add(mid)
-
-    conn = sqlite3.connect(DBFILE)
-    conn.row_factory = sqlite3.Row
-    pkm_type = {r["pokedex_no"]: [r["type1"] or "", r["type2"] or ""]
-                for r in conn.execute("SELECT pokedex_no, type1, type2 FROM pokemon_base")}
-
-    def own_tm_pool(no):                          # TM 跨属性清洗：本属性→一般→其余，cap 截断
-        tm_in = set(tms[no]) - set(learn[no])
-        mytypes = {t for t in pkm_type.get(no, []) if t}
-        order = sorted(tm_in, key=lambda m: (
-            0 if new_skills[m]["skill_type"] in mytypes
-            else 1 if new_skills[m]["skill_type"] == "一般" else 2,
-            -new_skills[m]["power"], new_skills[m]["skill_name"]))
-        return order[:TM_CAP]
 
     rhythm = {}
     for no in range(1, 152):
-        if no == 25:
-            continue                              # 皮卡丘单独处理
-        lv_map = dict(learn[no])
-        for m in own_tm_pool(no):
-            lv_map[m] = None
-        if len(lv_map) < MIN_TOTAL:               # 家族借招（同样跨属性清洗）
-            fam = FAM.get(no, (no,))
-            own_in = set(learn[no]) | set(lv_map)
-            borrow = {}
-            for f in fam:
-                if f == no:
-                    continue
-                for m, lv in learn[f].items():
-                    borrow.setdefault(m, lv)
-                for m in own_tm_pool(f):
-                    borrow.setdefault(m, None)
-            fam_ok = [m for m in borrow
-                      if m not in lv_map and new_skills[m]["skill_type"] == "一般"
-                      or (m not in lv_map and new_skills[m]["skill_type"]
-                          in {t for t in pkm_type.get(no, []) if t})]
-            for m, v in sorted(((m, borrow[m]) for m in fam_ok),
-                               key=lambda x: (x[1] if x[1] is not None else 99,
-                                              new_skills[x[0]]["power"])):
-                if len(lv_map) >= MIN_TOTAL:
-                    break
-                lv_map[m] = v
-        if len(lv_map) < MIN_TOTAL:               # 二次兜底：同属性普通招池（威力升序）
-            mytypes = [TYPE_ID2CN.get(t, t) for t in pkm_type.get(no, []) if t]
-            pool2 = sorted((m for m, s2 in new_skills.items()
-                            if s2["skill_type"] in mytypes and m not in lv_map),
-                           key=lambda m: new_skills[m]["power"])
-            for m in pool2:
-                if len(lv_map) >= MIN_TOTAL:
-                    break
-                lv_map[m] = None
-        if not lv_map:
+        if not learn[no]:
             continue
-        rhythm[no] = rhythm_of(list(lv_map), new_skills, lv_map, set(learn[no]))
+        # 直接用原作等级，钳制到 1~45
+        rhythm[no] = {mid: min(45, max(1, lv)) for mid, lv in learn[no].items()}
 
-    # ---- 皮卡丘：并入雷丘池；Lv1=摇尾巴/叫声；破坏光线 Lv28 ----
-    lv_map = dict(learn[25])
-    for m, lv in learn[26].items():
-        lv_map.setdefault(m, lv)
-    tm_extra = ((set(tms[25]) | set(tms[26])) - set(lv_map)) | {63}   # 63=破坏光线（冻结规则：雷丘池并入必含）
-    hb = 63
-    own25 = set(learn[25]) | set(learn[26])
-    for m in tm_extra:
-        lv_map[m] = None
-    assign = rhythm_of(list(lv_map), new_skills, lv_map, own25)
-    for m in lv_map:
-        if new_skills[m]["skill_name"] in ("摇尾巴", "叫声"):
-            assign[m] = 1
-    # 破坏光线后所有招整体后移一位，为 Lv28 腾挪空位；保序且封顶50
-    for m in list(assign):
-        if m != hb and assign[m] >= 28:
-            assign[m] = min(50, assign[m] + 1)
-    assign[hb] = 28
-    rhythm[25] = assign
-    assert rhythm[25][hb] == 28
+    # ---- 皮卡丘：并入雷丘池（原作升级招） ----
+    for mid, lv in learn[26].items():
+        if mid not in learn[25] or lv < learn[25][mid]:
+            learn[25][mid] = lv
+    rhythm[25] = {mid: min(45, max(1, lv)) for mid, lv in learn[25].items()}
+
+    conn = sqlite3.connect(DBFILE)
+    conn.row_factory = sqlite3.Row
 
     # ========== 3. 落库 ==========
     assert len(new_skills) == 130, f"实装招数应为130，当前 {len(new_skills)}"

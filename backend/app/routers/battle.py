@@ -232,7 +232,7 @@ def _apply_status_effect(caster, target, mv, msgs, target_foe_side):
     if et.startswith("status_"):
         _try_inflict(target, mv["ailment"] or et[7:], msgs, target_foe_side=target_foe_side)
     elif et in ("atk_up", "def_up", "atk_down", "def_down"):
-        # v23： buffs 拆双通道 {"atk":…, "def":…}（缺省 1.0，乘算钳位 [0.5, 2.0]）
+        # v23： buffs 拆双通道 {"atk":…, "def":…}（缺省 1.0，乘算钳位 [0.25, 4.0]）
         key = caster["ref"] if et.endswith("_up") else target["ref"]
         stat = "atk" if et.startswith("atk") else "def"
         sess = _CUR_SESS[0]
@@ -240,7 +240,7 @@ def _apply_status_effect(caster, target, mv, msgs, target_foe_side):
         mult = max(float(mv["effect_value"] or 1.5), 1.0) if et.endswith("_up") \
             else min(float(mv["effect_value"] or 0.7), 1.0)
         cur = b.get(stat, 1.0)
-        b[stat] = min(max(cur * mult, 0.5), 2.0)
+        b[stat] = min(max(cur * mult, 0.25), 4.0)
         msgs.append(f"{caster_name} 使用 {mv['skill_name']}，{EFFECT_CN[et]}")
     elif et == "heal":
         frac = min(max(float(mv["effect_value"] or 0.5), 0.05), 1.0)

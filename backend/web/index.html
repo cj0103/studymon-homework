@@ -615,10 +615,33 @@ function afterAct(r){
 const CANDY_ICON = { lv:"🍬", atk:"🗡️", def:"🛡️", spd:"👟", hp:"❤️" };
 async function bag(){
   const d = await api("/child/items");
+  const tmData = await api("/child/tm/list");
+  
   const badges = `<div class="card"><h3>🏅 道馆徽章</h3>
     <div style="display:flex;flex-wrap:wrap;gap:8px">${d.badges.map(b=>
       `<span style="font-size:13px;padding:5px 10px;border-radius:14px;background:${b.got?"#fff7e6":"#f5f5f5"};color:${b.got?"#b45309":"#bbb"}">${b.got?"🏅":"⚪"} ${esc(b.badge_name)}</span>`).join("")}</div>
     ${d.badge_count?`<div style="margin-top:8px;font-size:14px;color:#b45309">✨ 徽章加成：每天经验 <b>+${d.badge_pct_total}%</b>（每枚 +${d.badge_pct_each}%）</div>`:`<div style="margin-top:8px;font-size:13px;color:#999">赢下道馆就能点亮徽章，每枚让每天的经验 +${d.badge_pct_each}%</div>`}</div>`;
+  
+  const today = new Date().getDay();
+  const isWeekend = today === 0 || today === 6;
+  const drawBtn = isWeekend 
+    ? `<button class="btn-p" onclick="drawTM()" style="margin-bottom:10px">🎰 抽取今日 TM（限 1 次）</button>`
+    : `<div style="padding:8px;background:#fff7e6;border-radius:8px;margin-bottom:10px;text-align:center">
+         <small style="color:#b45309">📅 TM 抽取仅限周六、周日</small></div>`;
+  
+  const tmList = tmData.items.length 
+    ? tmData.items.map(t=>`<div onclick="pickTMTarget(${t.id},'${esc(t.skill_name)}')" style="display:flex;align-items:center;gap:10px;padding:8px;border-bottom:1px solid #f2f2f2;cursor:pointer;background:#faf5ff;border-radius:8px;margin-bottom:4px">
+        <span style="font-size:20px">${TM_ICON[t.skill_type]||"📦"}</span>
+        <div style="flex:1">
+          <b style="font-size:14px">${esc(t.skill_name)}</b>
+          <span style="font-size:11px;color:#7c3aed;margin-left:4px">${esc(t.skill_type)} · 威力 ${t.power}</span>
+        </div>
+      </div>`).join("")
+    : `<div style="text-align:center;padding:16px;color:#999">
+         <div style="font-size:24px;margin-bottom:4px">📦</div>
+         <small>周末来抽取强力招式吧！</small>
+       </div>`;
+  
   const candies = d.candies.length ? `<div class="card"><h3>🍬 糖果仓库</h3>
     <small style="color:#888">收齐一个地区后继续捕捉就能获得糖果，点糖果选宝可梦使用</small>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px">
@@ -629,10 +652,14 @@ async function bag(){
       <div style="font-size:11px;color:#7c3aed">${c.grade}(+${c.value})</div></div>`).join("")}</div></div>`
     : `<div class="card" style="text-align:center"><div style="font-size:26px">🍬</div>
        <b>还没有糖果</b><div style="font-size:13px;color:#888;margin-top:4px">把一个地区的宝可梦全部收齐后，<br>继续捕捉就能收获糖果啦！</div></div>`;
+  
   const ledger = d.ledger&&d.ledger.length?`<div class="card"><h3>📜 最近记录</h3>
     ${d.ledger.slice(0,8).map(l=>`<div style="display:flex;justify-content:space-between;font-size:12px;color:#777;padding:2px 0">
       <span>${l.delta>0?"获得":"使用"} ${esc(l.name_cn)}</span><span>${esc(String(l.create_time||"").slice(5,16))}</span></div>`).join("")}</div>`:"";
-  $("#app").innerHTML = badges + candies + ledger;
+  
+  $("#app").innerHTML = badges 
+    + `<div class="card"><h3>📦 招式学习器</h3>${drawBtn}<div>${tmList}</div></div>`
+    + candies + ledger;
 }
 async function pickCandyTarget(itemKey){
   const rows = await api("/child/pokemon");
@@ -659,6 +686,72 @@ async function useCandy(itemKey, tid){
     if(r.evolved_to && r.evolved_to.length) msg += ` 进化成 ${r.evolved_to.join("、")} 啦！！`;
     toast(msg, 3200);
     bag();
+  }catch(e){}
+}
+
+/* ---------- 🎒 TM 招式学习器（v29） ---------- */
+const TM_ICON = { "一般":"💥", "格斗":"👊", "飞行":"🕊️", "毒":"☠️", "地面":"🌍", "岩石":"🪨",
+                  "虫":"🐛", "幽灵":"👻", "钢":"⚙️", "火":"🔥", "水":"💧", "草":"🌿",
+                  "电":"⚡", "超能力":"🔮", "冰":"❄️", "龙":"🐉", "恶":"😈" };
+async function bagTM(){
+  const d = await api("/child/tm/list");
+  const today = new Date().getDay();
+  const isWeekend = today === 0 || today === 6;
+  
+  const drawBtn = isWeekend 
+    ? `<button class="btn-p" onclick="drawTM()" style="margin-bottom:12px">🎰 抽取今日 TM（限 1 次）</button>`
+    : `<div class="card" style="text-align:center;padding:10px;background:#fff7e6">
+         <small style="color:#b45309">📅 TM 抽取仅限周六、周日</small></div>`;
+  
+  const list = d.items.length 
+    ? d.items.map(t=>`<div onclick="pickTMTarget(${t.id},'${esc(t.skill_name)}')" style="display:flex;align-items:center;gap:10px;padding:10px;border-bottom:1px solid #f2f2f2;cursor:pointer;background:#faf5ff;border-radius:10px;margin-bottom:6px">
+        <span style="font-size:24px">${TM_ICON[t.skill_type]||"📦"}</span>
+        <div style="flex:1">
+          <b>${esc(t.skill_name)}</b>
+          <span style="font-size:12px;color:#7c3aed;margin-left:6px">${esc(t.skill_type)} · 威力 ${t.power}</span>
+        </div>
+        <span style="font-size:11px;color:#999">${esc(String(t.acquired_at||"").slice(5,10))}</span>
+      </div>`).join("")
+    : `<div style="text-align:center;padding:20px;color:#999">
+         <div style="font-size:32px;margin-bottom:8px">📦</div>
+         <b>还没有招式学习器</b>
+         <div style="font-size:13px;margin-top:4px">周末来抽取强力招式吧！</div>
+       </div>`;
+  
+  $("#app").innerHTML = drawBtn + `<div class="card">
+    <h3>📦 招式学习器</h3>
+    <small style="color:#888">周末抽取获得，使用后宝可梦永久学会该招式</small>
+    <div style="margin-top:10px">${list}</div>
+  </div>`;
+}
+async function drawTM(){
+  try{
+    const r = await api("/child/tm/draw",{method:"POST"});
+    toast(`🎉 抽到了 ${r.skill_name}（${r.skill_type} · 威力 ${r.power}）！`, 3200);
+    bagTM();
+  }catch(e){}
+}
+async function pickTMTarget(tmId, skillName){
+  const rows = await api("/child/pokemon");
+  let m = document.getElementById("tmm");
+  if(m) m.remove();
+  m = document.createElement("div"); m.id="tmm";
+  m.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99;display:flex;align-items:center;justify-content:center";
+  m.innerHTML = `<div style="background:#fff;border-radius:16px;max-width:400px;width:92%;max-height:76vh;overflow:auto;padding:16px">
+    <h3 style="margin:0 0 8px">让谁学会「${esc(skillName)}」？</h3>
+    ${rows.filter(p=>!p.sealed).map(p=>`<div onclick="useTM(${tmId},${p.id})" style="display:flex;align-items:center;gap:10px;padding:8px;border-bottom:1px solid #f2f2f2;cursor:pointer">
+      <img src="/static/artwork/thumb/${p.pokedex_no}.png" width="36" onerror="this.style.display='none'">
+      <b style="flex:1">${esc(p.name)}</b><span style="color:#888;font-size:13px">Lv${p.level}</span></div>`).join("")
+      || "<small style='color:#999'>还没有可用的宝可梦</small>"}
+    <button class="btn-p" style="width:100%;margin-top:10px" onclick="document.getElementById('tmm').remove()">先不用</button></div>`;
+  document.body.appendChild(m);
+}
+async function useTM(tmId, monId){
+  try{
+    const r = await api("/child/tm/use",{method:"POST",body:{tm_id:tmId, mon_id:monId}});
+    document.getElementById("tmm").remove();
+    toast(`🎉 学会了 ${r.skill_name}！（已学 ${r.known_count} 招，装备 ${r.learned_count} 招）`, 3200);
+    bagTM();
   }catch(e){}
 }
 
