@@ -59,7 +59,7 @@ def draw_tm(tok=Depends(kid_auth)):
     
     # 检查今天是否已抽取
     draw_key = _draw_key(sid)
-    existing = db.q("SELECT id FROM config WHERE key=%s", (draw_key,))
+    existing = db.q("SELECT cfg_value FROM sys_config WHERE cfg_key=%s", (draw_key,))
     if existing:
         raise HTTPException(400, "今天已抽取过，明天再来吧")
     
@@ -68,8 +68,8 @@ def draw_tm(tok=Depends(kid_auth)):
     skill = db.q("SELECT id, skill_name, skill_type, power FROM skill_base WHERE skill_name=%s",
                  (skill_name,))[0]
     
-    # 记录抽取（用 config 表存标记，value 存 skill_id）
-    db.x("INSERT INTO config(key, value) VALUES(%s, %s)", (draw_key, str(skill["id"])))
+    # 记录抽取（用 sys_config 表存标记，cfg_value 存 skill_id）
+    db.x("INSERT INTO sys_config(cfg_key, cfg_value) VALUES(%s, %s)", (draw_key, str(skill["id"])))
     
     # 创建 TM 道具
     now = dt.datetime.now().isoformat()
