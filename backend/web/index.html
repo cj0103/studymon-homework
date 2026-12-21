@@ -384,7 +384,7 @@ async function battle(){
     <div class="card"><h3>🌿 野外相遇 · ${esc(huntName||"")}</h3>
       <select id="hunt_sel" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:8px;font-size:14px;background:#fff" onchange="setHunt(this.value)">${opts}</select>
       <br><small style="color:#888">${huntDone?"🌈 本区已全部收齐！再去就能收获糖果🍬":"每只宝可梦只能捕捉一次，集齐图鉴打勾✔（每天 "+(av.catch_limit||3)+" 次）"}</small>
-      <br><button class="btn-b" style="margin-top:8px" ${av.catch_left<=0?"disabled":""} onclick="startWild()">${huntDone?"去收糖果 🍬":"去草丛"}</button></div>
+      <br><button class="btn-b" style="margin-top:8px${av.catch_left<=0?";opacity:.55":""}" onclick="${av.catch_left<=0?"toast('今天的相遇次数用完啦，明天再来 🌙')":"startWild()"}">${huntDone?"去收糖果 🍬":"去草丛"}（剩 ${av.catch_left} 次）</button></div>
     <div id="arena"></div>`;
 }
 async function setHunt(v){
