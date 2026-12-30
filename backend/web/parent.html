@@ -110,7 +110,7 @@ PR.today = async ()=>{
       <button class="btn-g" style="margin:8px 6px 0 0" onclick="appr(${c.id},20)">批准-20</button>
       <button class="btn-g" style="margin:8px 0 0 0" onclick="rej(${c.id})">驳回</button></div>`).join("")
     + `<div class="card"><h3>最近记录</h3>${hist.map(h=>`<div style="border-bottom:1px solid #f3f3f3;padding:6px 0;font-size:14px">
-      ${h.task_date} ${["","待审","✅"+(h.exp_final)+"经验"+(h.penalty?`(-${h.penalty})`:""),"⚠️"+(h.exp_final)+"经验(-"+h.penalty+")","❌驳回 "+esc(h.reject_reason||"")][h.status]}
+      ${h.task_date} ${h.submit_time?`提交于 ${new Date(h.submit_time.replace(' ','T')+'Z').toTimeString().slice(0,5)}`:""} ${["","待审","✅"+(h.exp_final)+"经验"+(h.penalty?`(-${h.penalty})`:""),"⚠️"+(h.exp_final)+"经验(-"+h.penalty+")","❌驳回 "+esc(h.reject_reason||"")][h.status]}
       ${h.carry_to?`<span class="warn">${h.carry_to}顺延</span>`:""} · ${h.items.map(i=>esc(i.name)).join("、")}
       ${h.status>=2&&h.status!=4?`<button class="btn-g" style="padding:3px 10px;font-size:12px;float:right" onclick="rej(${h.id})">撤销</button>`:""}</div>`).join("")}</div>`;
 };
